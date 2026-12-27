@@ -1,0 +1,29 @@
+[project]
+name = "pay-escrow-split-pipe-17348"
+version = "1.0.0"
+description = "Harbor B4 payment clearing escrow split-commission pipeline refactoring benchmark"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "app",
+    "assertions",
+    "conftest",
+    "helpers",
+    "mutant_catalog",
+    "seed_data",
+    "seed_escrow",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

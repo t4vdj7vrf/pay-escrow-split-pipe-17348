@@ -1,0 +1,1173 @@
+diff -ruN a/environment/app/api.py b/environment/app/api.py
+--- a/environment/app/api.py
++++ b/environment/app/api.py
+@@ -1,5 +1,5 @@
+ # SPDX-License-Identifier: MIT
+-"""Baseline FastAPI entrypoint delegating to legacy_escrow (to be refactored)."""
++"""Alternative FastAPI entrypoint wired to the CTE + Fraction staged settlement pipeline."""
+ 
+ from __future__ import annotations
+ 
+@@ -9,10 +9,11 @@
+ 
+ from app.clock import VirtualClock
+ from app.db import get_connection
+-from app.legacy_escrow import run_legacy_batch
+-from app.models import AdjustBatchRequest, BatchSummary
++from app.models import AdjustBatchRequest, BatchSummary, ClosedBatchImmutableError
++from app.stages import read_all_watermarks
++from app.stages.payouts import assert_batch_open, run_pipeline_batch
+ 
+-app = FastAPI(title="Marketplace Escrow Settlement Service", version="0.1.0-legacy")
++app = FastAPI(title="Marketplace Escrow Settlement Service (Alt)", version="2.0.0-alt")
+ 
+ 
+ @app.get("/health")
+@@ -24,7 +25,7 @@
+ def run_batch_endpoint(batch_id: str) -> BatchSummary:
+     with get_connection() as conn:
+         try:
+-            return run_legacy_batch(conn, batch_id, VirtualClock())
++            return run_pipeline_batch(conn, batch_id, VirtualClock())
+         except KeyError as exc:
+             raise HTTPException(status_code=404, detail=str(exc)) from exc
+ 
+@@ -40,45 +41,124 @@
+             (batch_id,),
+         )
+         row = cur.fetchone()
+-        cur.close()
+         if row is None:
++            cur.close()
+             raise HTTPException(status_code=404, detail=f"Batch not found: {batch_id}")
++        cur.execute(
++            "SELECT merchant_id, gross_sales_cents, platform_fee_cents, affiliate_fee_cents, "
++            "reserve_hold_cents, submerchant_net_cents, vested_reserve_cents, "
++            "clawback_offset_cents, deficit_repaid_cents, net_payout_cents "
++            "FROM merchant_payouts WHERE batch_id = %s ORDER BY merchant_id ASC",
++            (batch_id,),
++        )
++        payouts = [
++            {
++                "merchant_id": str(r[0]),
++                "gross_sales_cents": int(r[1]),
++                "platform_fee_cents": int(r[2]),
++                "affiliate_fee_cents": int(r[3]),
++                "reserve_hold_cents": int(r[4]),
++                "submerchant_net_cents": int(r[5]),
++                "vested_reserve_cents": int(r[6]),
++                "clawback_offset_cents": int(r[7]),
++                "deficit_repaid_cents": int(r[8]),
++                "net_payout_cents": int(r[9]),
++            }
++            for r in cur.fetchall()
++        ]
++        cur.close()
+         return {
+-            "batch_id": row[0],
+-            "window_id": row[1],
+-            "status": row[2],
++            "batch_id": str(row[0]),
++            "window_id": str(row[1]),
++            "status": str(row[2]),
+             "input_rows": int(row[3]),
+             "valid_rows": int(row[4]),
+             "dlq_rows": int(row[5]),
+             "refunds_processed": int(row[6]),
+             "total_gross_cents": int(row[7]),
+             "total_payout_cents": int(row[8]),
+-            "batch_sha256": row[9] or "",
+-            "merchant_payouts": [],
+-            "watermarks": {},
++            "batch_sha256": str(row[9] or ""),
++            "merchant_payouts": payouts,
++            "watermarks": read_all_watermarks(conn, batch_id),
+         }
+ 
+ 
+ @app.get("/api/v1/batches/{batch_id}/dlq")
+ def get_batch_dlq_endpoint(batch_id: str) -> dict[str, Any]:
+-    return {"batch_id": batch_id, "count": 0, "items": []}
++    with get_connection() as conn:
++        cur = conn.cursor()
++        cur.execute(
++            "SELECT dlq_id, raw_id, window_id, event_id, reason_code, reason_detail "
++            "FROM split_dlq WHERE batch_id = %s ORDER BY raw_id ASC",
++            (batch_id,),
++        )
++        items = [
++            {
++                "dlq_id": int(r[0]),
++                "raw_id": int(r[1]),
++                "window_id": str(r[2]),
++                "event_id": r[3],
++                "reason_code": str(r[4]),
++                "reason_detail": str(r[5]),
++            }
++            for r in cur.fetchall()
++        ]
++        cur.close()
++        return {"batch_id": batch_id, "count": len(items), "items": items}
+ 
+ 
+ @app.post("/api/v1/batches/{batch_id}/adjust")
+ def adjust_batch_endpoint(batch_id: str, req: AdjustBatchRequest) -> dict[str, Any]:
+-    # Legacy flaw: mutates closed batch directly without immutability guard.
+     with get_connection() as conn:
+-        cur = conn.cursor()
+-        cur.execute(
+-            "UPDATE merchant_payouts SET net_payout_cents = net_payout_cents + %s "
+-            "WHERE batch_id = %s AND merchant_id = %s",
+-            (req.delta_cents, batch_id, req.merchant_id),
++        try:
++            assert_batch_open(conn, batch_id)
++        except ClosedBatchImmutableError as exc:
++            raise HTTPException(status_code=409, detail=str(exc)) from exc
++        raise HTTPException(
++            status_code=400,
++            detail=f"Direct adjustment disallowed on {batch_id} for {req.merchant_id}",
+         )
+-        cur.close()
+-        conn.commit()
+-    return {"batch_id": batch_id, "merchant_id": req.merchant_id, "adjusted": True}
+ 
+ 
+ @app.get("/api/v1/merchants/{merchant_id}/ledger")
+ def get_merchant_ledger_endpoint(merchant_id: str) -> dict[str, Any]:
+-    raise HTTPException(status_code=501, detail="Not implemented in legacy baseline")
++    with get_connection() as conn:
++        cur = conn.cursor()
++        cur.execute("SELECT 1 FROM sub_merchants WHERE merchant_id = %s", (merchant_id,))
++        if cur.fetchone() is None:
++            cur.close()
++            raise HTTPException(status_code=404, detail=f"Merchant not found: {merchant_id}")
++        cur.execute(
++            "SELECT "
++            "(SELECT COALESCE(SUM(gross_cents), 0) FROM split_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(platform_fee_cents), 0) "
++            "FROM split_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(affiliate_fee_cents), 0) "
++            "FROM split_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(reserve_hold_cents), 0) "
++            "FROM split_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(submerchant_net_cents), 0) "
++            "FROM split_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(refund_cents), 0) FROM clawback_ledger WHERE merchant_id = %s), "
++            "(SELECT COALESCE(SUM(remaining_cents), 0) "
++            "FROM reserve_holds WHERE merchant_id = %s AND status = 'UNVESTED'), "
++            "(SELECT COALESCE("
++            "(SELECT open_deficit_cents FROM merchant_deficits WHERE merchant_id = %s), 0)), "
++            "(SELECT COALESCE(SUM(net_payout_cents), 0) "
++            "FROM merchant_payouts WHERE merchant_id = %s)",
++            (merchant_id,) * 9,
++        )
++        r = cur.fetchone()
++        cur.close()
++        return {
++            "merchant_id": merchant_id,
++            "gross_sales_cents": int(r[0]),
++            "platform_fee_cents": int(r[1]),
++            "affiliate_fee_cents": int(r[2]),
++            "reserve_hold_cents": int(r[3]),
++            "submerchant_net_cents": int(r[4]),
++            "refunds_cents": int(r[5]),
++            "unvested_reserve_cents": int(r[6]),
++            "open_deficit_cents": int(r[7]),
++            "total_payout_cents": int(r[8]),
++        }
+diff -ruN a/environment/app/stages/extract.py b/environment/app/stages/extract.py
+--- a/environment/app/stages/extract.py
++++ b/environment/app/stages/extract.py
+@@ -1,12 +1,112 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 1: Resumable extraction and schema-drift DLQ quarantine (to be implemented)."""
++"""Alternative Stage 1: Rule-chain validator + Postgres UNNEST set-based upsert."""
+ 
+ from __future__ import annotations
+ 
++import json
++import re
+ from typing import Any
+ 
+ from app.clock import VirtualClock
+-from app.models import ExtractStats
++from app.models import ExtractStats, StageInterruptedError
++from app.stages import fetch_stage_cursor, save_stage_cursor
++
++INT_TEXT_RE = re.compile(r"^[+-]?\d+$")
++
++
++def _classify_event(
++    row: tuple[Any, ...],
++    known_merchants: frozenset[str],
++    staged_keys: dict[tuple[str, str], int],
++) -> tuple[str | None, str | None, int | None]:
++    raw_id, _, window_id, event_id, order_id, merchant_id, currency, gross_raw, _, event_ts, _ = row
++
++    checks: tuple[tuple[bool, str, str], ...] = (
++        (
++            not isinstance(event_id, str) or not event_id.strip(),
++            "MISSING_EVENT_ID",
++            "blank event_id",
++        ),
++        (
++            not isinstance(order_id, str) or not order_id.strip(),
++            "MISSING_ORDER_ID",
++            "blank order_id",
++        ),
++        (
++            not isinstance(merchant_id, str) or merchant_id not in known_merchants,
++            "UNKNOWN_MERCHANT",
++            f"unknown merchant {merchant_id!r}",
++        ),
++        (currency != "USD", "UNSUPPORTED_CURRENCY", f"currency {currency!r} != USD"),
++        (
++            gross_raw is None or not INT_TEXT_RE.fullmatch(str(gross_raw).strip()),
++            "INVALID_GROSS_CENTS",
++            f"invalid integer gross_cents {gross_raw!r}",
++        ),
++    )
++    for failed, code, detail in checks:
++        if failed:
++            return code, detail, None
++
++    parsed_gross = int(str(gross_raw).strip())
++    if parsed_gross <= 0:
++        return "NON_POSITIVE_GROSS", f"gross_cents {parsed_gross} <= 0", None
++    if event_ts is None:
++        return "MISSING_EVENT_TS", "null event_ts", None
++
++    key = (str(event_id).strip(), str(window_id))
++    owner_raw = staged_keys.get(key)
++    if owner_raw is not None and owner_raw != int(raw_id):
++        return "DUPLICATE_EVENT_ID", f"duplicate key {key} owned by {owner_raw}", None
++    return None, None, parsed_gross
++
++
++def _unnest_stage_chunk(cur: Any, batch_id: str, staged_rows: list[tuple[Any, ...]]) -> None:
++    if not staged_rows:
++        return
++    cols = list(zip(*staged_rows, strict=True))
++    cur.execute(
++        "INSERT INTO staged_orders "
++        "(raw_id, batch_id, window_id, event_id, order_id, merchant_id, "
++        "currency, gross_cents, has_affiliate, event_ts) "
++        "SELECT u.raw_id, %s, u.win_id, u.evt_id, u.ord_id, u.m_id, "
++        "u.cur, u.gross, u.has_aff, u.evt_ts "
++        "FROM unnest(%s::bigint[], %s::text[], %s::text[], %s::text[], %s::text[], "
++        "%s::text[], %s::bigint[], %s::boolean[], %s::timestamptz[]) "
++        "AS u(raw_id, win_id, evt_id, ord_id, m_id, cur, gross, has_aff, evt_ts) "
++        "ON CONFLICT (event_id, window_id) DO NOTHING",
++        (batch_id, *(list(c) for c in cols)),
++    )
++
++
++def _unnest_dlq_chunk(cur: Any, batch_id: str, dlq_rows: list[tuple[Any, ...]], ts: Any) -> None:
++    if not dlq_rows:
++        return
++    cols = list(zip(*dlq_rows, strict=True))
++    cur.execute(
++        "INSERT INTO split_dlq "
++        "(raw_id, batch_id, window_id, event_id, reason_code, reason_detail, "
++        "raw_payload, quarantined_at) "
++        "SELECT u.raw_id, %s, u.win_id, u.evt_id, u.rc, u.rd, u.payload::jsonb, %s "
++        "FROM unnest(%s::bigint[], %s::text[], %s::text[], %s::text[], %s::text[], %s::text[]) "
++        "AS u(raw_id, win_id, evt_id, rc, rd, payload) "
++        "ON CONFLICT (raw_id) DO NOTHING",
++        (batch_id, ts, *(list(c) for c in cols)),
++    )
++
++
++def _stats(conn: Any, batch_id: str, last_id: int) -> ExtractStats:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT "
++        "(SELECT COUNT(*) FROM raw_escrow_events WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM staged_orders WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM split_dlq WHERE batch_id = %s)",
++        (batch_id, batch_id, batch_id),
++    )
++    inp, val, dlq = cur.fetchone()
++    cur.close()
++    return ExtractStats(batch_id, int(inp), int(val), int(dlq), last_id)
+ 
+ 
+ def run_extract_stage(
+@@ -16,5 +116,93 @@
+     chunk_size: int = 150,
+     fail_after_chunks: int | None = None,
+ ) -> ExtractStats:
+-    """Validate raw_escrow_events into staged_orders and split_dlq with batch_watermarks."""
+-    raise NotImplementedError("M2 extract stage not implemented in legacy baseline")
++    if chunk_size <= 0:
++        raise ValueError("chunk_size must be positive")
++    cur = conn.cursor()
++    cur.execute("SELECT COUNT(*) FROM raw_escrow_events WHERE batch_id = %s", (batch_id,))
++    if int(cur.fetchone()[0]) == 0:
++        cur.close()
++        raise KeyError(f"Unknown batch_id: {batch_id}")
++
++    last_id, processed, status = fetch_stage_cursor(conn, batch_id, "extract")
++    if status == "COMPLETED":
++        cur.close()
++        return _stats(conn, batch_id, last_id)
++
++    cur.execute("SELECT merchant_id FROM sub_merchants")
++    known_merchants = frozenset(str(r[0]) for r in cur.fetchall())
++    cur.execute(
++        "SELECT event_id, window_id, raw_id FROM staged_orders WHERE batch_id = %s",
++        (batch_id,),
++    )
++    staged_keys = {(str(r[0]), str(r[1])): int(r[2]) for r in cur.fetchall()}
++    cur.close()
++
++    chunks_done = 0
++    while True:
++        cur = conn.cursor()
++        cur.execute(
++            "SELECT raw_id, batch_id, window_id, event_id, order_id, merchant_id, "
++            "currency, gross_cents, affiliate_id, event_ts, payload_json "
++            "FROM raw_escrow_events WHERE batch_id = %s AND raw_id > %s "
++            "ORDER BY raw_id ASC LIMIT %s",
++            (batch_id, last_id, chunk_size),
++        )
++        rows = cur.fetchall()
++        now_ts = clock.now()
++
++        if not rows:
++            cur.close()
++            save_stage_cursor(conn, batch_id, "extract", last_id, processed, "COMPLETED", now_ts)
++            conn.commit()
++            return _stats(conn, batch_id, last_id)
++
++        staged_rows: list[tuple[Any, ...]] = []
++        dlq_rows: list[tuple[Any, ...]] = []
++        for row in rows:
++            raw_id = int(row[0])
++            win_id = str(row[2])
++            code, detail, parsed = _classify_event(row, known_merchants, staged_keys)
++            if code is not None:
++                p_raw = row[10]
++                p_txt = p_raw if isinstance(p_raw, str) else json.dumps(p_raw, sort_keys=True)
++                dlq_rows.append((raw_id, win_id, row[3], code, detail or code, p_txt))
++            else:
++                evt = str(row[3]).strip()
++                staged_keys[(evt, win_id)] = raw_id
++                has_aff = bool(isinstance(row[8], str) and row[8].strip())
++                staged_rows.append(
++                    (
++                        raw_id,
++                        win_id,
++                        evt,
++                        str(row[4]).strip(),
++                        str(row[5]),
++                        str(row[6]),
++                        int(parsed or 0),
++                        has_aff,
++                        row[9],
++                    )
++                )
++
++        _unnest_stage_chunk(cur, batch_id, staged_rows)
++        _unnest_dlq_chunk(cur, batch_id, dlq_rows, now_ts)
++        cur.close()
++
++        last_id = int(rows[-1][0])
++        processed += len(rows)
++        chunks_done += 1
++        save_stage_cursor(conn, batch_id, "extract", last_id, processed, "IN_PROGRESS", now_ts)
++        conn.commit()
++
++        if fail_after_chunks is not None and chunks_done >= fail_after_chunks:
++            cur = conn.cursor()
++            cur.execute(
++                "SELECT EXISTS("
++                "SELECT 1 FROM raw_escrow_events WHERE batch_id = %s AND raw_id > %s)",
++                (batch_id, last_id),
++            )
++            more = bool(cur.fetchone()[0])
++            cur.close()
++            if more:
++                raise StageInterruptedError(f"extract interrupted at raw_id={last_id}")
+diff -ruN a/environment/app/stages/__init__.py b/environment/app/stages/__init__.py
+--- a/environment/app/stages/__init__.py
++++ b/environment/app/stages/__init__.py
+@@ -1,2 +1,80 @@
+ # SPDX-License-Identifier: MIT
+-"""Staged settlement pipeline package (extract -> splits -> reserves -> payouts)."""
++"""Alternative implementation shared stage coordination and watermark helpers."""
++
++from __future__ import annotations
++
++from collections.abc import Iterator
++from contextlib import contextmanager
++from datetime import datetime
++from typing import Any
++
++
++def fetch_stage_cursor(conn: Any, batch_id: str, stage_name: str) -> tuple[int, int, str]:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT last_processed_id, rows_processed, status "
++        "FROM batch_watermarks WHERE batch_id = %s AND stage_name = %s",
++        (batch_id, stage_name),
++    )
++    row = cur.fetchone()
++    cur.close()
++    return (0, 0, "PENDING") if row is None else (int(row[0]), int(row[1]), str(row[2]))
++
++
++def save_stage_cursor(
++    conn: Any,
++    batch_id: str,
++    stage_name: str,
++    last_id: int,
++    processed_count: int,
++    status: str,
++    ts: datetime,
++) -> None:
++    cur = conn.cursor()
++    cur.execute(
++        "INSERT INTO batch_watermarks "
++        "(batch_id, stage_name, last_processed_id, rows_processed, status, updated_at) "
++        "VALUES (%s, %s, %s, %s, %s, %s) "
++        "ON CONFLICT (batch_id, stage_name) DO UPDATE SET "
++        "last_processed_id = EXCLUDED.last_processed_id, "
++        "rows_processed = EXCLUDED.rows_processed, "
++        "status = EXCLUDED.status, "
++        "updated_at = EXCLUDED.updated_at",
++        (batch_id, stage_name, last_id, processed_count, status, ts),
++    )
++    cur.close()
++
++
++def read_all_watermarks(conn: Any, batch_id: str) -> dict[str, dict[str, Any]]:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT stage_name, last_processed_id, rows_processed, status "
++        "FROM batch_watermarks WHERE batch_id = %s ORDER BY stage_name ASC",
++        (batch_id,),
++    )
++    rows = cur.fetchall()
++    cur.close()
++    return {
++        str(r[0]): {
++            "last_processed_id": int(r[1]),
++            "rows_processed": int(r[2]),
++            "status": str(r[3]),
++        }
++        for r in rows
++    }
++
++
++@contextmanager
++def batch_advisory_guard(conn: Any, batch_id: str) -> Iterator[None]:
++    """Serialize multi-stage runs on the same batch_id via Postgres advisory locks."""
++    cur = conn.cursor()
++    cur.execute("SELECT pg_advisory_lock(hashtext(%s))", (batch_id,))
++    cur.close()
++    try:
++        yield
++    finally:
++        conn.rollback()
++        cur = conn.cursor()
++        cur.execute("SELECT pg_advisory_unlock(hashtext(%s))", (batch_id,))
++        cur.close()
++        conn.commit()
+diff -ruN a/environment/app/stages/payouts.py b/environment/app/stages/payouts.py
+--- a/environment/app/stages/payouts.py
++++ b/environment/app/stages/payouts.py
+@@ -1,32 +1,224 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 4: Immutable payout batch sealing and pipeline orchestration (to be implemented)."""
++"""Alternative Stage 4: Single SQL CTE payout aggregation and immutable batch sealing."""
+ 
+ from __future__ import annotations
+ 
++import hashlib
++import json
+ from typing import Any
+ 
+ from app.clock import VirtualClock
+-from app.models import BatchSummary
++from app.models import BatchIntegrityError, BatchSummary, ClosedBatchImmutableError
++from app.stages import batch_advisory_guard, read_all_watermarks, save_stage_cursor
++from app.stages.extract import run_extract_stage
++from app.stages.reserves import run_reserves_stage
++from app.stages.splits import run_splits_stage
+ 
+ 
+ def compute_batch_sha256(conn: Any, batch_id: str) -> str:
+-    """Compute canonical SHA-256 across splits, clawbacks, and payouts for batch_id."""
+-    raise NotImplementedError("M4 payouts stage not implemented in legacy baseline")
++    cur = conn.cursor()
++    cur.execute("SELECT window_id FROM raw_escrow_events WHERE batch_id = %s LIMIT 1", (batch_id,))
++    win = cur.fetchone()
++    window_id = str(win[0]) if win else ""
++
++    cur.execute(
++        "SELECT order_id, event_id, merchant_id, gross_cents, platform_fee_cents, "
++        "affiliate_fee_cents, reserve_hold_cents, submerchant_net_cents "
++        "FROM split_ledger WHERE batch_id = %s ORDER BY order_id ASC",
++        (batch_id,),
++    )
++    splits = [[str(r[0]), str(r[1]), str(r[2]), *(int(v) for v in r[3:8])] for r in cur.fetchall()]
++
++    cur.execute(
++        "SELECT refund_id, event_id, order_id, merchant_id, refund_cents, "
++        "from_order_reserve_cents, from_merchant_reserve_cents, from_payout_offset_cents, "
++        "carry_forward_deficit_cents FROM clawback_ledger "
++        "WHERE batch_id = %s ORDER BY refund_id ASC",
++        (batch_id,),
++    )
++    clawbacks = [
++        [str(r[0]), str(r[1]), str(r[2]), str(r[3]), *(int(v) for v in r[4:9])]
++        for r in cur.fetchall()
++    ]
++
++    cur.execute(
++        "SELECT merchant_id, gross_sales_cents, platform_fee_cents, affiliate_fee_cents, "
++        "reserve_hold_cents, submerchant_net_cents, vested_reserve_cents, "
++        "clawback_offset_cents, deficit_repaid_cents, net_payout_cents "
++        "FROM merchant_payouts WHERE batch_id = %s ORDER BY merchant_id ASC",
++        (batch_id,),
++    )
++    payouts = [[str(r[0]), *(int(v) for v in r[1:10])] for r in cur.fetchall()]
++    cur.close()
++
++    blob = json.dumps(
++        {
++            "batch_id": batch_id,
++            "window_id": window_id,
++            "splits": splits,
++            "clawbacks": clawbacks,
++            "payouts": payouts,
++        },
++        sort_keys=True,
++        separators=(",", ":"),
++    )
++    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+ 
+ 
+ def verify_batch_integrity(conn: Any, batch_id: str) -> str:
+-    """Recompute and verify stored closed-batch SHA-256 digest."""
+-    raise NotImplementedError("M4 payouts stage not implemented in legacy baseline")
++    cur = conn.cursor()
++    cur.execute("SELECT status, batch_sha256 FROM payout_batches WHERE batch_id = %s", (batch_id,))
++    row = cur.fetchone()
++    cur.close()
++    if row is None or str(row[0]) != "CLOSED":
++        raise BatchIntegrityError(f"Batch {batch_id} is not CLOSED")
++    computed = compute_batch_sha256(conn, batch_id)
++    if str(row[1] or "") != computed:
++        raise BatchIntegrityError(f"Batch {batch_id} SHA-256 tampered")
++    return computed
+ 
+ 
+ def assert_batch_open(conn: Any, batch_id: str) -> None:
+-    """Raise ClosedBatchImmutableError if batch_id is already CLOSED."""
+-    raise NotImplementedError("M4 payouts stage not implemented in legacy baseline")
++    cur = conn.cursor()
++    cur.execute("SELECT status FROM payout_batches WHERE batch_id = %s", (batch_id,))
++    row = cur.fetchone()
++    cur.close()
++    if row is not None and str(row[0]) == "CLOSED":
++        raise ClosedBatchImmutableError(f"Closed batch {batch_id} cannot be mutated")
++
++
++def _summary(conn: Any, batch_id: str, replayed: bool) -> BatchSummary:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT batch_id, window_id, status, input_rows, valid_rows, dlq_rows, "
++        "refunds_processed, total_gross_cents, total_payout_cents, batch_sha256 "
++        "FROM payout_batches WHERE batch_id = %s",
++        (batch_id,),
++    )
++    r = cur.fetchone()
++    cur.close()
++    if r is None:
++        raise KeyError(f"Unknown batch_id: {batch_id}")
++    return BatchSummary(
++        batch_id=str(r[0]),
++        window_id=str(r[1]),
++        status=str(r[2]),
++        replayed=replayed,
++        input_rows=int(r[3]),
++        valid_rows=int(r[4]),
++        dlq_rows=int(r[5]),
++        refunds_processed=int(r[6]),
++        total_gross_cents=int(r[7]),
++        total_payout_cents=int(r[8]),
++        batch_sha256=str(r[9] or ""),
++        watermarks=read_all_watermarks(conn, batch_id),
++    )
+ 
+ 
+ def run_payouts_stage(conn: Any, batch_id: str, clock: VirtualClock) -> BatchSummary:
+-    """Sweep open deficits, compute non-negative payouts, and seal closed batch."""
+-    raise NotImplementedError("M4 payouts stage not implemented in legacy baseline")
++    cur = conn.cursor()
++    cur.execute("SELECT status FROM payout_batches WHERE batch_id = %s", (batch_id,))
++    ex = cur.fetchone()
++    if ex is not None and str(ex[0]) == "CLOSED":
++        cur.close()
++        verify_batch_integrity(conn, batch_id)
++        return _summary(conn, batch_id, replayed=True)
++
++    cur.execute("SELECT window_id FROM raw_escrow_events WHERE batch_id = %s LIMIT 1", (batch_id,))
++    win = cur.fetchone()
++    if win is None:
++        cur.close()
++        raise KeyError(f"Unknown batch_id: {batch_id}")
++    window_id = str(win[0])
++
++    cur.execute(
++        "INSERT INTO payout_batches (batch_id, window_id, status) VALUES (%s, %s, 'OPEN') "
++        "ON CONFLICT (batch_id) DO NOTHING",
++        (batch_id, window_id),
++    )
++
++    # Single CTE aggregation joining splits, vestings, clawback offsets, and open deficits.
++    cur.execute(
++        "WITH s AS ("
++        "  SELECT merchant_id, SUM(gross_cents) AS gross, SUM(platform_fee_cents) AS pf, "
++        "  SUM(affiliate_fee_cents) AS af, SUM(reserve_hold_cents) AS rh, "
++        "  SUM(submerchant_net_cents) AS net "
++        "FROM split_ledger WHERE batch_id = %s GROUP BY merchant_id"
++        "), v AS ("
++        "  SELECT merchant_id, SUM(released_cents) AS vest FROM reserve_vestings "
++        "  WHERE batch_id = %s GROUP BY merchant_id"
++        "), c AS ("
++        "  SELECT merchant_id, SUM(from_payout_offset_cents) AS off FROM clawback_ledger "
++        "  WHERE batch_id = %s GROUP BY merchant_id"
++        "), m AS ("
++        "  SELECT merchant_id FROM s UNION SELECT merchant_id FROM v "
++        "UNION SELECT merchant_id FROM c"
++        ") "
++        "SELECT m.merchant_id, COALESCE(s.gross,0), COALESCE(s.pf,0), COALESCE(s.af,0), "
++        "COALESCE(s.rh,0), COALESCE(s.net,0), COALESCE(v.vest,0), COALESCE(c.off,0), "
++        "COALESCE(d.open_deficit_cents,0) "
++        "FROM m LEFT JOIN s USING (merchant_id) LEFT JOIN v USING (merchant_id) "
++        "LEFT JOIN c USING (merchant_id) LEFT JOIN merchant_deficits d USING (merchant_id) "
++        "ORDER BY m.merchant_id ASC",
++        (batch_id, batch_id, batch_id),
++    )
++    agg_rows = cur.fetchall()
++    now_ts = clock.now()
++    total_payout = 0
++
++    for row in agg_rows:
++        mid = str(row[0])
++        gross_s, pf_s, af_s, rh_s, net_s, vest_s, off_s, open_def = (int(v) for v in row[1:9])
++        available = max(0, net_s + vest_s - off_s)
++        repaid = min(available, open_def)
++        if repaid > 0:
++            cur.execute(
++                "INSERT INTO deficit_repayments (batch_id, merchant_id, repaid_cents, repaid_at) "
++                "VALUES (%s, %s, %s, %s) ON CONFLICT (batch_id, merchant_id) DO NOTHING",
++                (batch_id, mid, repaid, now_ts),
++            )
++            cur.execute(
++                "UPDATE merchant_deficits SET open_deficit_cents = open_deficit_cents - %s, "
++                "updated_at = %s WHERE merchant_id = %s",
++                (repaid, now_ts, mid),
++            )
++        payout = available - repaid
++        total_payout += payout
++        cur.execute(
++            "INSERT INTO merchant_payouts (batch_id, window_id, merchant_id, gross_sales_cents, "
++            "platform_fee_cents, affiliate_fee_cents, reserve_hold_cents, submerchant_net_cents, "
++            "vested_reserve_cents, clawback_offset_cents, deficit_repaid_cents, net_payout_cents) "
++            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
++            "ON CONFLICT (batch_id, merchant_id) DO NOTHING",
++            (
++                batch_id, window_id, mid, gross_s, pf_s, af_s,
++                rh_s, net_s, vest_s, off_s, repaid, payout,
++            ),
++        )
++
++    cur.execute(
++        "SELECT (SELECT COUNT(*) FROM raw_escrow_events WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM staged_orders WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM split_dlq WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM clawback_ledger WHERE batch_id = %s), "
++        "(SELECT COALESCE(SUM(gross_cents), 0) FROM split_ledger WHERE batch_id = %s)",
++        (batch_id, batch_id, batch_id, batch_id, batch_id),
++    )
++    inp, val, dlq, refs, t_gross = (int(v) for v in cur.fetchone())
++    cur.close()
++
++    digest = compute_batch_sha256(conn, batch_id)
++    cur = conn.cursor()
++    cur.execute(
++        "UPDATE payout_batches SET status = 'CLOSED', input_rows = %s, valid_rows = %s, "
++        "dlq_rows = %s, refunds_processed = %s, total_gross_cents = %s, "
++        "total_payout_cents = %s, batch_sha256 = %s, closed_at = %s WHERE batch_id = %s",
++        (inp, val, dlq, refs, t_gross, total_payout, digest, now_ts, batch_id),
++    )
++    cur.close()
++    save_stage_cursor(conn, batch_id, "payouts", len(agg_rows), len(agg_rows), "COMPLETED", now_ts)
++    conn.commit()
++    return _summary(conn, batch_id, replayed=False)
+ 
+ 
+ def run_pipeline_batch(
+@@ -37,5 +229,27 @@
+     fail_stage: str | None = None,
+     fail_after_chunks: int | None = None,
+ ) -> BatchSummary:
+-    """Execute extract -> splits -> reserves -> payouts under Postgres advisory lock."""
+-    raise NotImplementedError("M4 pipeline orchestrator not implemented in legacy baseline")
++    clk = clock or VirtualClock()
++    with batch_advisory_guard(conn, batch_id):
++        cur = conn.cursor()
++        cur.execute("SELECT status FROM payout_batches WHERE batch_id = %s", (batch_id,))
++        row = cur.fetchone()
++        cur.close()
++        if row is not None and str(row[0]) == "CLOSED":
++            verify_batch_integrity(conn, batch_id)
++            return _summary(conn, batch_id, replayed=True)
++
++        run_extract_stage(
++            conn, batch_id, clk, chunk_size, fail_after_chunks if fail_stage == "extract" else None
++        )
++        run_splits_stage(
++            conn, batch_id, clk, chunk_size, fail_after_chunks if fail_stage == "splits" else None
++        )
++        run_reserves_stage(
++            conn,
++            batch_id,
++            clk,
++            min(chunk_size, 100),
++            fail_after_chunks if fail_stage == "reserves" else None,
++        )
++        return run_payouts_stage(conn, batch_id, clk)
+diff -ruN a/environment/app/stages/reserves.py b/environment/app/stages/reserves.py
+--- a/environment/app/stages/reserves.py
++++ b/environment/app/stages/reserves.py
+@@ -1,12 +1,107 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 3: Reserve-first partial-refund clawbacks and vesting (to be implemented)."""
++"""Alternative Stage 3: Chunk-snapshot hold-book allocator for reserve-first clawbacks."""
+ 
+ from __future__ import annotations
+ 
++from dataclasses import dataclass
+ from typing import Any
+ 
+ from app.clock import VirtualClock
+-from app.models import ReservesStats
++from app.models import ReservesStats, StageInterruptedError
++from app.stages import fetch_stage_cursor, save_stage_cursor
++
++
++@dataclass
++class _HoldEntry:
++    hold_id: int
++    order_id: str
++    remaining: int
++    dirty: bool = False
++
++
++def _allocate_waterfall(
++    refund_cents: int,
++    order_id: str,
++    merchant_holds: list[_HoldEntry],
++    available_batch_net: int,
++) -> tuple[int, int, int, int]:
++    """Pure reserve-first waterfall mutating in-chunk hold entries and returning 4-tier split."""
++    needed = refund_cents
++    t1_order = 0
++    t2_merchant = 0
++
++    for entry in merchant_holds:
++        if entry.order_id == order_id and entry.remaining > 0 and needed > 0:
++            draw = min(entry.remaining, needed)
++            entry.remaining -= draw
++            entry.dirty = True
++            t1_order += draw
++            needed -= draw
++            break
++
++    if needed > 0:
++        for entry in merchant_holds:
++            if entry.remaining <= 0:
++                continue
++            draw = min(entry.remaining, needed)
++            entry.remaining -= draw
++            entry.dirty = True
++            t2_merchant += draw
++            needed -= draw
++            if needed == 0:
++                break
++
++    t3_offset = min(needed, max(0, available_batch_net))
++    needed -= t3_offset
++    t4_deficit = needed
++    return t1_order, t2_merchant, t3_offset, t4_deficit
++
++
++def _load_chunk_state(
++    cur: Any,
++    batch_id: str,
++    merchants: list[str],
++) -> tuple[dict[str, list[_HoldEntry]], dict[str, int]]:
++    holds_by_merchant: dict[str, list[_HoldEntry]] = {m: [] for m in merchants}
++    cur.execute(
++        "SELECT hold_id, merchant_id, order_id, remaining_cents FROM reserve_holds "
++        "WHERE merchant_id = ANY(%s::text[]) AND status = 'UNVESTED' AND remaining_cents > 0 "
++        "ORDER BY vest_at ASC, hold_id ASC",
++        (merchants,),
++    )
++    for hid, mid, oid, rem in cur.fetchall():
++        holds_by_merchant[str(mid)].append(_HoldEntry(int(hid), str(oid), int(rem)))
++
++    avail_net: dict[str, int] = {m: 0 for m in merchants}
++    cur.execute(
++        "SELECT merchant_id, COALESCE(SUM(submerchant_net_cents), 0) FROM split_ledger "
++        "WHERE batch_id = %s AND merchant_id = ANY(%s::text[]) GROUP BY merchant_id",
++        (batch_id, merchants),
++    )
++    for mid, net_sum in cur.fetchall():
++        avail_net[str(mid)] = int(net_sum)
++
++    cur.execute(
++        "SELECT merchant_id, COALESCE(SUM(from_payout_offset_cents), 0) FROM clawback_ledger "
++        "WHERE batch_id = %s AND merchant_id = ANY(%s::text[]) GROUP BY merchant_id",
++        (batch_id, merchants),
++    )
++    for mid, used_sum in cur.fetchall():
++        avail_net[str(mid)] = max(0, avail_net[str(mid)] - int(used_sum))
++    return holds_by_merchant, avail_net
++
++
++def _stats(conn: Any, batch_id: str, last_id: int) -> ReservesStats:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT (SELECT COUNT(*) FROM clawback_ledger WHERE batch_id = %s), "
++        "(SELECT COUNT(*) FROM reserve_vestings WHERE batch_id = %s), "
++        "(SELECT COALESCE(SUM(released_cents), 0) FROM reserve_vestings WHERE batch_id = %s)",
++        (batch_id, batch_id, batch_id),
++    )
++    ref_cnt, v_cnt, v_sum = cur.fetchone()
++    cur.close()
++    return ReservesStats(batch_id, int(ref_cnt), int(v_cnt), int(v_sum), last_id)
+ 
+ 
+ def run_reserves_stage(
+@@ -16,5 +111,128 @@
+     chunk_size: int = 100,
+     fail_after_chunks: int | None = None,
+ ) -> ReservesStats:
+-    """Apply reserve-first clawback waterfall and mature reserve vestings."""
+-    raise NotImplementedError("M4 reserves stage not implemented in legacy baseline")
++    if chunk_size <= 0:
++        raise ValueError("chunk_size must be positive")
++    last_id, processed, status = fetch_stage_cursor(conn, batch_id, "reserves")
++    if status == "COMPLETED":
++        return _stats(conn, batch_id, last_id)
++
++    chunks_done = 0
++    while True:
++        cur = conn.cursor()
++        cur.execute(
++            "SELECT raw_refund_id, window_id, refund_id, event_id, order_id, "
++            "merchant_id, refund_cents "
++            "FROM raw_refund_events WHERE batch_id = %s AND raw_refund_id > %s "
++            "ORDER BY raw_refund_id ASC LIMIT %s",
++            (batch_id, last_id, chunk_size),
++        )
++        rows = cur.fetchall()
++        now_ts = clock.now()
++
++        if not rows:
++            cur.execute("SELECT MAX(event_ts) FROM staged_orders WHERE batch_id = %s", (batch_id,))
++            cutoff = cur.fetchone()[0] or now_ts
++            cur.execute(
++                "WITH matured AS ("
++                "  SELECT hold_id, merchant_id, remaining_cents FROM reserve_holds "
++                "  WHERE status = 'UNVESTED' AND remaining_cents > 0 AND vest_at <= %s "
++                "  ORDER BY hold_id ASC"
++                "), ins AS ("
++                "  INSERT INTO reserve_vestings "
++                "(hold_id, batch_id, merchant_id, released_cents, vested_at) "
++                "  SELECT hold_id, %s, merchant_id, remaining_cents, %s FROM matured "
++                "  ON CONFLICT (hold_id) DO NOTHING RETURNING hold_id"
++                ") "
++                "UPDATE reserve_holds SET remaining_cents = 0, status = 'VESTED' "
++                "WHERE hold_id IN (SELECT hold_id FROM ins)",
++                (cutoff, batch_id, cutoff),
++            )
++            cur.close()
++            save_stage_cursor(conn, batch_id, "reserves", last_id, processed, "COMPLETED", now_ts)
++            conn.commit()
++            return _stats(conn, batch_id, last_id)
++
++        cur.execute(
++            "SELECT event_id, window_id FROM clawback_ledger WHERE batch_id = %s",
++            (batch_id,),
++        )
++        existing_keys = {(str(r[0]), str(r[1])) for r in cur.fetchall()}
++
++        chunk_merchants = sorted({str(r[5]) for r in rows})
++        holds_map, avail_net = _load_chunk_state(cur, batch_id, chunk_merchants)
++        deficit_deltas: dict[str, int] = {}
++
++        for row in rows:
++            _, win_id, ref_id, evt_id, oid, mid, ref_cents = row
++            key = (str(evt_id), str(win_id))
++            if key in existing_keys:
++                continue
++            existing_keys.add(key)
++            t1, t2, t3, t4 = _allocate_waterfall(
++                int(ref_cents), str(oid), holds_map[str(mid)], avail_net[str(mid)]
++            )
++            avail_net[str(mid)] -= t3
++            if t4 > 0:
++                deficit_deltas[str(mid)] = deficit_deltas.get(str(mid), 0) + t4
++
++            cur.execute(
++                "INSERT INTO clawback_ledger "
++                "(batch_id, window_id, event_id, refund_id, order_id, merchant_id, refund_cents, "
++                "from_order_reserve_cents, from_merchant_reserve_cents, from_payout_offset_cents, "
++                "carry_forward_deficit_cents, processed_at) "
++                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
++                "ON CONFLICT (event_id, window_id) DO NOTHING",
++                (
++                    batch_id,
++                    str(win_id),
++                    str(evt_id),
++                    str(ref_id),
++                    str(oid),
++                    str(mid),
++                    int(ref_cents),
++                    t1,
++                    t2,
++                    t3,
++                    t4,
++                    now_ts,
++                ),
++            )
++
++        for entries in holds_map.values():
++            for entry in entries:
++                if entry.dirty:
++                    st = "DEPLETED" if entry.remaining == 0 else "UNVESTED"
++                    cur.execute(
++                        "UPDATE reserve_holds SET remaining_cents = %s, status = %s "
++                        "WHERE hold_id = %s",
++                        (entry.remaining, st, entry.hold_id),
++                    )
++        for mid, delta in sorted(deficit_deltas.items()):
++            cur.execute(
++                "INSERT INTO merchant_deficits (merchant_id, open_deficit_cents, updated_at) "
++                "VALUES (%s, %s, %s) ON CONFLICT (merchant_id) DO UPDATE SET "
++                "open_deficit_cents = "
++                "merchant_deficits.open_deficit_cents + EXCLUDED.open_deficit_cents, "
++                "updated_at = EXCLUDED.updated_at",
++                (mid, delta, now_ts),
++            )
++        cur.close()
++
++        last_id = int(rows[-1][0])
++        processed += len(rows)
++        chunks_done += 1
++        save_stage_cursor(conn, batch_id, "reserves", last_id, processed, "IN_PROGRESS", now_ts)
++        conn.commit()
++
++        if fail_after_chunks is not None and chunks_done >= fail_after_chunks:
++            cur = conn.cursor()
++            cur.execute(
++                "SELECT EXISTS(SELECT 1 FROM raw_refund_events "
++                "WHERE batch_id = %s AND raw_refund_id > %s)",
++                (batch_id, last_id),
++            )
++            more = bool(cur.fetchone()[0])
++            cur.close()
++            if more:
++                raise StageInterruptedError(f"reserves interrupted at raw_refund_id={last_id}")
+diff -ruN a/environment/app/stages/splits.py b/environment/app/stages/splits.py
+--- a/environment/app/stages/splits.py
++++ b/environment/app/stages/splits.py
+@@ -1,12 +1,16 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 2: Penny-exact largest-remainder 4-leg splits (to be implemented)."""
++"""Alternative Stage 2: Exact fractions.Fraction Hamilton split + UNNEST batch upserts."""
+ 
+ from __future__ import annotations
+ 
++import math
++from datetime import timedelta
++from fractions import Fraction
+ from typing import Any
+ 
+ from app.clock import VirtualClock
+-from app.models import SplitAllocation, SplitsStats
++from app.models import SplitAllocation, SplitsStats, StageInterruptedError
++from app.stages import fetch_stage_cursor, save_stage_cursor
+ 
+ 
+ def compute_four_leg_split(
+@@ -15,8 +19,45 @@
+     affiliate_bps: int,
+     reserve_bps: int,
+ ) -> SplitAllocation:
+-    """Compute exact 4-leg largest-remainder split in integer cents."""
+-    raise NotImplementedError("M3 splits stage not implemented in legacy baseline")
++    """Exact rational largest-remainder allocator using fractions.Fraction."""
++    if not isinstance(gross_cents, int) or isinstance(gross_cents, bool) or gross_cents <= 0:
++        raise ValueError("gross_cents must be a positive integer")
++    if min(platform_bps, affiliate_bps, reserve_bps) < 0:
++        raise ValueError("bps values must be non-negative")
++    submerchant_bps = 10_000 - platform_bps - affiliate_bps - reserve_bps
++    if submerchant_bps <= 0:
++        raise ValueError("submerchant_bps must be positive")
++
++    weights = (platform_bps, submerchant_bps, affiliate_bps, reserve_bps)
++    quotas = [Fraction(gross_cents * w, 10_000) for w in weights]
++    allocated = [math.floor(q) for q in quotas]
++    frac_parts = [q - a for q, a in zip(quotas, allocated, strict=True)]
++
++    remainder_cents = gross_cents - sum(allocated)
++    eligible = [idx for idx, w in enumerate(weights) if w > 0]
++    while remainder_cents > 0:
++        best_idx = max(eligible, key=lambda idx: (frac_parts[idx], -idx))
++        allocated[best_idx] += 1
++        eligible.remove(best_idx)
++        remainder_cents -= 1
++
++    return SplitAllocation(
++        platform_fee_cents=allocated[0],
++        submerchant_net_cents=allocated[1],
++        affiliate_fee_cents=allocated[2],
++        reserve_hold_cents=allocated[3],
++    )
++
++
++def _stats(conn: Any, batch_id: str, last_id: int) -> SplitsStats:
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT COUNT(*), COALESCE(SUM(gross_cents), 0) FROM split_ledger WHERE batch_id = %s",
++        (batch_id,),
++    )
++    cnt, gross = cur.fetchone()
++    cur.close()
++    return SplitsStats(batch_id, int(cnt), int(gross), last_id)
+ 
+ 
+ def run_splits_stage(
+@@ -26,5 +67,112 @@
+     chunk_size: int = 150,
+     fail_after_chunks: int | None = None,
+ ) -> SplitsStats:
+-    """Compute split_ledger and reserve_holds with ON CONFLICT (event_id, window_id)."""
+-    raise NotImplementedError("M3 splits stage not implemented in legacy baseline")
++    if chunk_size <= 0:
++        raise ValueError("chunk_size must be positive")
++    last_id, processed, status = fetch_stage_cursor(conn, batch_id, "splits")
++    if status == "COMPLETED":
++        return _stats(conn, batch_id, last_id)
++
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT merchant_id, platform_fee_bps, affiliate_fee_bps, reserve_bps, reserve_hold_days "
++        "FROM sub_merchants"
++    )
++    rates = {str(r[0]): (int(r[1]), int(r[2]), int(r[3]), int(r[4])) for r in cur.fetchall()}
++    cur.close()
++
++    chunks_done = 0
++    while True:
++        cur = conn.cursor()
++        cur.execute(
++            "SELECT staged_id, window_id, event_id, order_id, merchant_id, "
++            "gross_cents, has_affiliate, event_ts "
++            "FROM staged_orders WHERE batch_id = %s AND staged_id > %s "
++            "ORDER BY staged_id ASC LIMIT %s",
++            (batch_id, last_id, chunk_size),
++        )
++        rows = cur.fetchall()
++        now_ts = clock.now()
++
++        if not rows:
++            cur.close()
++            save_stage_cursor(conn, batch_id, "splits", last_id, processed, "COMPLETED", now_ts)
++            conn.commit()
++            return _stats(conn, batch_id, last_id)
++
++        s_tuples: list[tuple[Any, ...]] = []
++        h_tuples: list[tuple[Any, ...]] = []
++        for row in rows:
++            _, win_id, evt_id, ord_id, mid, gross, has_aff, evt_ts = row
++            plat_b, aff_b, res_b, hold_days = rates[str(mid)]
++            alloc = compute_four_leg_split(int(gross), plat_b, aff_b if bool(has_aff) else 0, res_b)
++            s_tuples.append(
++                (
++                    str(win_id),
++                    str(evt_id),
++                    str(ord_id),
++                    str(mid),
++                    int(gross),
++                    alloc.platform_fee_cents,
++                    alloc.affiliate_fee_cents,
++                    alloc.reserve_hold_cents,
++                    alloc.submerchant_net_cents,
++                )
++            )
++            h_tuples.append(
++                (
++                    str(win_id),
++                    str(evt_id),
++                    str(ord_id),
++                    str(mid),
++                    alloc.reserve_hold_cents,
++                    alloc.reserve_hold_cents,
++                    evt_ts + timedelta(days=hold_days),
++                    "UNVESTED" if alloc.reserve_hold_cents > 0 else "DEPLETED",
++                )
++            )
++
++        s_cols = list(zip(*s_tuples, strict=True))
++        cur.execute(
++            "INSERT INTO split_ledger "
++            "(batch_id, window_id, event_id, order_id, merchant_id, gross_cents, "
++            "platform_fee_cents, affiliate_fee_cents, reserve_hold_cents, submerchant_net_cents, "
++            "created_at) "
++            "SELECT %s, u.win_id, u.evt_id, u.ord_id, u.mid, u.gross, u.pf, u.af, u.rh, u.sn, %s "
++            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], %s::bigint[], "
++            "%s::bigint[], %s::bigint[], %s::bigint[], %s::bigint[]) "
++            "AS u(win_id, evt_id, ord_id, mid, gross, pf, af, rh, sn) "
++            "ON CONFLICT (event_id, window_id) DO NOTHING",
++            (batch_id, now_ts, *(list(c) for c in s_cols)),
++        )
++
++        h_cols = list(zip(*h_tuples, strict=True))
++        cur.execute(
++            "INSERT INTO reserve_holds "
++            "(batch_id, window_id, event_id, order_id, merchant_id, "
++            "original_hold_cents, remaining_cents, vest_at, status) "
++            "SELECT %s, u.win_id, u.evt_id, u.ord_id, u.mid, u.orig, u.rem, u.vest_at, u.st "
++            "FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
++            "%s::bigint[], %s::bigint[], %s::timestamptz[], %s::text[]) "
++            "AS u(win_id, evt_id, ord_id, mid, orig, rem, vest_at, st) "
++            "ON CONFLICT (event_id, window_id) DO NOTHING",
++            (batch_id, *(list(c) for c in h_cols)),
++        )
++        cur.close()
++
++        last_id = int(rows[-1][0])
++        processed += len(rows)
++        chunks_done += 1
++        save_stage_cursor(conn, batch_id, "splits", last_id, processed, "IN_PROGRESS", now_ts)
++        conn.commit()
++
++        if fail_after_chunks is not None and chunks_done >= fail_after_chunks:
++            cur = conn.cursor()
++            cur.execute(
++                "SELECT EXISTS(SELECT 1 FROM staged_orders WHERE batch_id = %s AND staged_id > %s)",
++                (batch_id, last_id),
++            )
++            more = bool(cur.fetchone()[0])
++            cur.close()
++            if more:
++                raise StageInterruptedError(f"splits interrupted at staged_id={last_id}")

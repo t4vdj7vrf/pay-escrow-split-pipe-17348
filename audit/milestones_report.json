@@ -1,0 +1,72 @@
+{
+  "dag_valid": true,
+  "errors": [],
+  "replay": {
+    "m1": {
+      "duration_ms": 6748.49,
+      "exit_code": 0,
+      "passed": true,
+      "script": "checkpoints/m1/verify.sh",
+      "stderr_tail": " Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-grader-run-453c860acf88 Creating \n Container ch17348-grader-run-453c860acf88 Created \n",
+      "stdout_tail": "..                                                                       [100%]\n2 passed, 7 deselected in 2.75s\nM1 boundary & SQL snapshot OK: (45, 3660, 280)\n"
+    },
+    "m2": {
+      "duration_ms": 12544.0,
+      "exit_code": 0,
+      "passed": true,
+      "script": "checkpoints/m2/verify.sh",
+      "stderr_tail": " Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-grader-run-d3051230457f Creating \n Container ch17348-grader-run-d3051230457f Created \n",
+      "stdout_tail": "....                                                                     [100%]\n4 passed, 5 deselected in 6.03s\nM2 SQL conservation OK: (3660, 3600, 60, 4)\n"
+    },
+    "m3": {
+      "duration_ms": 19862.05,
+      "exit_code": 0,
+      "passed": true,
+      "script": "checkpoints/m3/verify.sh",
+      "stderr_tail": " Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-grader-run-5b21403f63a8 Creating \n Container ch17348-grader-run-5b21403f63a8 Created \n",
+      "stdout_tail": ".....                                                                    [100%]\n5 passed, 4 deselected in 10.94s\nM3 SQL zero-drift check OK: (3600, 3600, 0)\n"
+    },
+    "m4": {
+      "duration_ms": 42446.92,
+      "exit_code": 0,
+      "passed": true,
+      "script": "checkpoints/m4/verify.sh",
+      "stderr_tail": " Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-db-1 Running \n Container ch17348-db-1 Waiting \n Container ch17348-db-1 Healthy \n Container ch17348-grader-run-35b41ed2b5f5 Creating \n Container ch17348-grader-run-35b41ed2b5f5 Created \n",
+      "stdout_tail": ".........                                                                [100%]\n9 passed in 31.51s\nM4 SQL settlement check OK: (280, 4, 0)\n"
+    }
+  },
+  "schema_version": "1.0",
+  "status": "PASS",
+  "task_id": "pay_escrow_split_pipe_17348",
+  "topological_order": [
+    "m1",
+    "m2",
+    "m3",
+    "m4"
+  ],
+  "trace": {
+    "errors": [],
+    "path": "milestones/trace.jsonl",
+    "summary": {
+      "event_count": 8,
+      "milestones_covered": [
+        "m1",
+        "m2",
+        "m3",
+        "m4"
+      ],
+      "milestones_uncovered": [],
+      "per_milestone_events": {
+        "m1": 2,
+        "m2": 2,
+        "m3": 2,
+        "m4": 2
+      },
+      "total_input_tokens": 38840,
+      "total_output_tokens": 18930,
+      "total_wait_ms": 14897.6
+    },
+    "valid": true,
+    "warnings": []
+  }
+}

@@ -1,0 +1,36 @@
+id: pay_escrow_split_pipe_17348
+name: Marketplace Escrow Split-Commission Data Pipeline Refactoring
+category: data-pipeline-refactoring
+track: B4-payment-clearing-pipeline-refactoring
+difficulty: hard
+language: python
+runtime:
+  python: "3.12"
+  database: "postgres:16-alpine"
+  cpus: 2
+  memory_gb: 1.5
+  offline: true
+  network_policy: internal_bridge_only
+seed: 417348
+dataset:
+  valid_orders: 3600
+  malformed_orders: 60
+  total_raw_orders: 3660
+  sub_merchants: 45
+  partial_refunds: 280
+  batches: 4
+milestones:
+  dag: milestones/DAG.json
+  trace: milestones/trace.jsonl
+  checkpoints_dir: checkpoints
+evaluation:
+  instruction: instruction.md
+  solution: solution/solve.sh
+  patch: solution/reference.patch
+  alt_patch: solution/alt_impl.patch
+  tests:
+    - tests/test_outputs.py
+    - tests/test_anti_cheat.py
+  verify_all: audit/verify_all.sh
+license: MIT
+author: PebbleWorks <pebbleworks@users.noreply.local>

@@ -1,0 +1,334 @@
+diff -ruN a/environment/app/stages/extract.py b/environment/app/stages/extract.py
+--- a/environment/app/stages/extract.py
++++ b/environment/app/stages/extract.py
+@@ -1,12 +1,70 @@
+ # SPDX-License-Identifier: MIT
+-"""Stage 1: Resumable extraction and schema-drift DLQ quarantine (to be implemented)."""
++"""Stage 1: Resumable extraction and schema-drift DLQ quarantine."""
+ 
+ from __future__ import annotations
+ 
++import json
++import re
+ from typing import Any
+ 
+ from app.clock import VirtualClock
+-from app.models import ExtractStats
++from app.models import ExtractStats, StageInterruptedError
++from app.stages import bulk_insert_on_conflict, read_watermark, upsert_watermark
++
++STRICT_INT_RE = re.compile(r"^[+-]?\d+$")
++ALLOWED_CURRENCIES = frozenset({"USD"})
++
++
++def _validate_raw_row(
++    row: tuple[Any, ...],
++    valid_merchants: set[str],
++    seen_event_keys: dict[tuple[str, str], int],
++) -> tuple[str | None, str | None, int | None]:
++    """Validate a raw escrow row; return (reason_code, reason_detail, parsed_gross)."""
++    raw_id, _, window_id, event_id, order_id, merchant_id, currency, gross_raw, _, event_ts, _ = row
++    if not isinstance(event_id, str) or not event_id.strip():
++        return "MISSING_EVENT_ID", "event_id is missing or blank", None
++    if not isinstance(order_id, str) or not order_id.strip():
++        return "MISSING_ORDER_ID", "order_id is missing or blank", None
++    if not isinstance(merchant_id, str) or merchant_id not in valid_merchants:
++        return "UNKNOWN_MERCHANT", f"unknown merchant_id: {merchant_id!r}", None
++    if currency not in ALLOWED_CURRENCIES:
++        return "UNSUPPORTED_CURRENCY", f"unsupported currency: {currency!r}", None
++    if gross_raw is None or not STRICT_INT_RE.fullmatch(str(gross_raw).strip()):
++        return "INVALID_GROSS_CENTS", f"non-integer gross_cents: {gross_raw!r}", None
++    parsed_gross = int(str(gross_raw).strip())
++    if parsed_gross <= 0:
++        return "NON_POSITIVE_GROSS", f"non-positive gross_cents: {parsed_gross}", None
++    if event_ts is None:
++        return "MISSING_EVENT_TS", "event_ts is null", None
++
++    evt_key = (event_id.strip(), str(window_id))
++    prev_raw_id = seen_event_keys.get(evt_key)
++    if prev_raw_id is not None and prev_raw_id != int(raw_id):
++        return (
++            "DUPLICATE_EVENT_ID",
++            f"duplicate (event_id, window_id)={evt_key} already staged by raw_id={prev_raw_id}",
++            None,
++        )
++    return None, None, parsed_gross
++
++
++def _fetch_extract_stats(conn: Any, batch_id: str, last_id: int) -> ExtractStats:
++    cur = conn.cursor()
++    cur.execute("SELECT COUNT(*) FROM raw_escrow_events WHERE batch_id = %s", (batch_id,))
++    input_rows = int(cur.fetchone()[0])
++    cur.execute("SELECT COUNT(*) FROM staged_orders WHERE batch_id = %s", (batch_id,))
++    valid_rows = int(cur.fetchone()[0])
++    cur.execute("SELECT COUNT(*) FROM split_dlq WHERE batch_id = %s", (batch_id,))
++    dlq_rows = int(cur.fetchone()[0])
++    cur.close()
++    return ExtractStats(
++        batch_id=batch_id,
++        input_rows=input_rows,
++        valid_rows=valid_rows,
++        dlq_rows=dlq_rows,
++        last_processed_id=last_id,
++    )
+ 
+ 
+ def run_extract_stage(
+@@ -17,4 +75,156 @@
+     fail_after_chunks: int | None = None,
+ ) -> ExtractStats:
+     """Validate raw_escrow_events into staged_orders and split_dlq with batch_watermarks."""
+-    raise NotImplementedError("M2 extract stage not implemented in legacy baseline")
++    if chunk_size <= 0:
++        raise ValueError("chunk_size must be positive")
++
++    cur = conn.cursor()
++    cur.execute("SELECT COUNT(*) FROM raw_escrow_events WHERE batch_id = %s", (batch_id,))
++    total_input = int(cur.fetchone()[0])
++    cur.close()
++    if total_input == 0:
++        raise KeyError(f"Unknown batch_id: {batch_id}")
++
++    last_id, rows_processed, status = read_watermark(conn, batch_id, "extract")
++    if status == "COMPLETED":
++        return _fetch_extract_stats(conn, batch_id, last_id)
++
++    cur = conn.cursor()
++    cur.execute("SELECT merchant_id FROM sub_merchants")
++    valid_merchants = {str(r[0]) for r in cur.fetchall()}
++    cur.execute(
++        "SELECT event_id, window_id, raw_id FROM staged_orders WHERE batch_id = %s",
++        (batch_id,),
++    )
++    seen_event_keys: dict[tuple[str, str], int] = {
++        (str(r[0]), str(r[1])): int(r[2]) for r in cur.fetchall()
++    }
++    cur.close()
++
++    chunks_done = 0
++    while True:
++        cur = conn.cursor()
++        cur.execute(
++            "SELECT raw_id, batch_id, window_id, event_id, order_id, merchant_id, "
++            "currency, gross_cents, affiliate_id, event_ts, payload_json "
++            "FROM raw_escrow_events "
++            "WHERE batch_id = %s AND raw_id > %s "
++            "ORDER BY raw_id ASC LIMIT %s",
++            (batch_id, last_id, chunk_size),
++        )
++        rows = cur.fetchall()
++        cur.close()
++
++        if not rows:
++            upsert_watermark(
++                conn, batch_id, "extract", last_id, rows_processed, "COMPLETED", clock.now()
++            )
++            conn.commit()
++            return _fetch_extract_stats(conn, batch_id, last_id)
++
++        staged_batch: list[tuple[Any, ...]] = []
++        dlq_batch: list[tuple[Any, ...]] = []
++        ts_now = clock.now()
++
++        for row in rows:
++            raw_id = int(row[0])
++            window_id = str(row[2])
++            reason_code, reason_detail, parsed_gross = _validate_raw_row(
++                row, valid_merchants, seen_event_keys
++            )
++            if reason_code is not None:
++                payload_val = row[10]
++                payload_str = (
++                    payload_val
++                    if isinstance(payload_val, str)
++                    else json.dumps(payload_val, sort_keys=True)
++                )
++                dlq_batch.append(
++                    (
++                        raw_id,
++                        batch_id,
++                        window_id,
++                        row[3],
++                        reason_code,
++                        reason_detail or reason_code,
++                        payload_str,
++                        ts_now,
++                    )
++                )
++            else:
++                evt_id = str(row[3]).strip()
++                ord_id = str(row[4]).strip()
++                aff_id = row[8]
++                has_aff = bool(isinstance(aff_id, str) and aff_id.strip())
++                seen_event_keys[(evt_id, window_id)] = raw_id
++                staged_batch.append(
++                    (
++                        raw_id,
++                        batch_id,
++                        window_id,
++                        evt_id,
++                        ord_id,
++                        str(row[5]),
++                        str(row[6]),
++                        int(parsed_gross or 0),
++                        has_aff,
++                        row[9],
++                    )
++                )
++
++        bulk_insert_on_conflict(
++            conn,
++            "staged_orders",
++            (
++                "raw_id",
++                "batch_id",
++                "window_id",
++                "event_id",
++                "order_id",
++                "merchant_id",
++                "currency",
++                "gross_cents",
++                "has_affiliate",
++                "event_ts",
++            ),
++            staged_batch,
++            "event_id, window_id",
++        )
++        bulk_insert_on_conflict(
++            conn,
++            "split_dlq",
++            (
++                "raw_id",
++                "batch_id",
++                "window_id",
++                "event_id",
++                "reason_code",
++                "reason_detail",
++                "raw_payload",
++                "quarantined_at",
++            ),
++            dlq_batch,
++            "raw_id",
++        )
++
++        last_id = int(rows[-1][0])
++        rows_processed += len(rows)
++        chunks_done += 1
++        upsert_watermark(
++            conn, batch_id, "extract", last_id, rows_processed, "IN_PROGRESS", ts_now
++        )
++        conn.commit()
++
++        if fail_after_chunks is not None and chunks_done >= fail_after_chunks:
++            cur = conn.cursor()
++            cur.execute(
++                "SELECT EXISTS("
++                "SELECT 1 FROM raw_escrow_events WHERE batch_id = %s AND raw_id > %s)",
++                (batch_id, last_id),
++            )
++            has_more = bool(cur.fetchone()[0])
++            cur.close()
++            if has_more:
++                raise StageInterruptedError(
++                    f"Simulated mid-stage crash in extract for {batch_id} at raw_id={last_id}"
++                )
+diff -ruN a/environment/app/stages/__init__.py b/environment/app/stages/__init__.py
+--- a/environment/app/stages/__init__.py
++++ b/environment/app/stages/__init__.py
+@@ -1,2 +1,95 @@
+ # SPDX-License-Identifier: MIT
+-"""Staged settlement pipeline package (extract -> splits -> reserves -> payouts)."""
++"""Shared Postgres batch_watermarks and bulk-upsert helpers for settlement stages."""
++
++from __future__ import annotations
++
++from datetime import datetime
++from typing import Any
++
++
++def read_watermark(conn: Any, batch_id: str, stage_name: str) -> tuple[int, int, str]:
++    """Return (last_processed_id, rows_processed, status) for a batch stage."""
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT last_processed_id, rows_processed, status "
++        "FROM batch_watermarks WHERE batch_id = %s AND stage_name = %s",
++        (batch_id, stage_name),
++    )
++    row = cur.fetchone()
++    cur.close()
++    if row is None:
++        return 0, 0, "PENDING"
++    return int(row[0]), int(row[1]), str(row[2])
++
++
++def upsert_watermark(
++    conn: Any,
++    batch_id: str,
++    stage_name: str,
++    last_processed_id: int,
++    rows_processed: int,
++    status: str,
++    updated_at: datetime,
++) -> None:
++    """Persist stage watermark progress inside the active transaction."""
++    cur = conn.cursor()
++    cur.execute(
++        "INSERT INTO batch_watermarks "
++        "(batch_id, stage_name, last_processed_id, rows_processed, status, updated_at) "
++        "VALUES (%s, %s, %s, %s, %s, %s) "
++        "ON CONFLICT (batch_id, stage_name) DO UPDATE SET "
++        "last_processed_id = EXCLUDED.last_processed_id, "
++        "rows_processed = EXCLUDED.rows_processed, "
++        "status = EXCLUDED.status, "
++        "updated_at = EXCLUDED.updated_at",
++        (batch_id, stage_name, last_processed_id, rows_processed, status, updated_at),
++    )
++    cur.close()
++
++
++def load_batch_watermarks(conn: Any, batch_id: str) -> dict[str, dict[str, Any]]:
++    """Load all persisted stage watermarks for batch_id."""
++    cur = conn.cursor()
++    cur.execute(
++        "SELECT stage_name, last_processed_id, rows_processed, status "
++        "FROM batch_watermarks WHERE batch_id = %s ORDER BY stage_name ASC",
++        (batch_id,),
++    )
++    rows = cur.fetchall()
++    cur.close()
++    return {
++        str(r[0]): {
++            "last_processed_id": int(r[1]),
++            "rows_processed": int(r[2]),
++            "status": str(r[3]),
++        }
++        for r in rows
++    }
++
++
++def bulk_insert_on_conflict(
++    conn: Any,
++    table: str,
++    columns: tuple[str, ...],
++    rows: list[tuple[Any, ...]],
++    conflict_target: str,
++    batch_limit: int = 250,
++) -> None:
++    """Execute chunked multi-row INSERT ... ON CONFLICT (...) DO NOTHING inside current tx."""
++    if not rows:
++        return
++    col_sql = ", ".join(columns)
++    one_row = "(" + ", ".join(["%s"] * len(columns)) + ")"
++    cur = conn.cursor()
++    for start in range(0, len(rows), batch_limit):
++        chunk = rows[start : start + batch_limit]
++        values_sql = ", ".join([one_row] * len(chunk))
++        params: list[Any] = []
++        for row in chunk:
++            params.extend(row)
++        cur.execute(
++            f"INSERT INTO {table} ({col_sql}) VALUES {values_sql} "
++            f"ON CONFLICT ({conflict_target}) DO NOTHING",
++            params,
++        )
++    cur.close()

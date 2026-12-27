@@ -1,0 +1,8 @@
+{"timestamp": "2026-12-27T02:25:10Z", "wait_ms": 1180.5, "input_tokens": 3420, "output_tokens": 1910, "milestone_id": "m1", "phase": "scaffold_schema_and_legacy_escrow", "status": "ok"}
+{"timestamp": "2026-12-27T02:27:40Z", "wait_ms": 1640.0, "input_tokens": 3890, "output_tokens": 2050, "milestone_id": "m1", "phase": "seed_417348_and_m1_defect_repro", "status": "ok"}
+{"timestamp": "2026-12-27T02:30:15Z", "wait_ms": 1920.4, "input_tokens": 4760, "output_tokens": 2480, "milestone_id": "m2", "phase": "implement_watermarks_and_extract_dlq", "status": "ok"}
+{"timestamp": "2026-12-27T02:32:30Z", "wait_ms": 1510.2, "input_tokens": 4110, "output_tokens": 1790, "milestone_id": "m2", "phase": "verify_m2_crash_recovery_and_dlq_conservation", "status": "ok"}
+{"timestamp": "2026-12-27T02:35:45Z", "wait_ms": 2215.8, "input_tokens": 5540, "output_tokens": 2860, "milestone_id": "m3", "phase": "implement_largest_remainder_4leg_splits", "status": "ok"}
+{"timestamp": "2026-12-27T02:38:10Z", "wait_ms": 1730.1, "input_tokens": 4820, "output_tokens": 2010, "milestone_id": "m3", "phase": "verify_m3_zero_drift_3600_orders", "status": "ok"}
+{"timestamp": "2026-12-27T02:41:30Z", "wait_ms": 2590.6, "input_tokens": 6410, "output_tokens": 3290, "milestone_id": "m4", "phase": "implement_reserve_first_clawbacks_and_sealing", "status": "ok"}
+{"timestamp": "2026-12-27T02:44:20Z", "wait_ms": 2110.0, "input_tokens": 5890, "output_tokens": 2540, "milestone_id": "m4", "phase": "verify_m4_16way_replay_and_immutability", "status": "ok"}

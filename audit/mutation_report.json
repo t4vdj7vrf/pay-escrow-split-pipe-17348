@@ -1,0 +1,280 @@
+{
+  "mutants": [
+    {
+      "description": "Skip MISSING_EVENT_ID check in schema validation",
+      "diff": "--- a/app/stages/extract.py\n+++ b/app/stages/extract.py\n@@ -24,3 +24,3 @@\n     raw_id, _, window_id, event_id, order_id, merchant_id, currency, gross_raw, _, event_ts, _ = row\n-    if not isinstance(event_id, str) or not event_id.strip():\n+    if False and (not isinstance(event_id, str) or not event_id.strip()):\n         return \"MISSING_EVENT_ID\", \"event_id is missing or blank\", None",
+      "duration_ms": 7788.05,
+      "evidence_line": "/tmp/ch17348_mut_jk14duup/run_M01_EXTRACT_SKIP_EVENT_ID/app/stages/extract.py:41: AttributeError: 'NoneType' object has no attribute 'strip'",
+      "exit_code": 1,
+      "file": "app/stages/extract.py",
+      "module": "extract",
+      "mutant_id": "M01_EXTRACT_SKIP_EVENT_ID",
+      "status": "KILLED"
+    },
+    {
+      "description": "Bypass USD-only currency filter",
+      "diff": "--- a/app/stages/extract.py\n+++ b/app/stages/extract.py\n@@ -30,3 +30,3 @@\n         return \"UNKNOWN_MERCHANT\", f\"unknown merchant_id: {merchant_id!r}\", None\n-    if currency not in ALLOWED_CURRENCIES:\n+    if False and currency not in ALLOWED_CURRENCIES:\n         return \"UNSUPPORTED_CURRENCY\", f\"unsupported currency: {currency!r}\", None",
+      "duration_ms": 7057.68,
+      "evidence_line": "/tests/test_outputs.py:76: AssertionError: assert 902 == 900",
+      "exit_code": 1,
+      "file": "app/stages/extract.py",
+      "module": "extract",
+      "mutant_id": "M02_EXTRACT_ALLOW_ANY_CURRENCY",
+      "status": "KILLED"
+    },
+    {
+      "description": "Allow zero gross_cents through validation",
+      "diff": "--- a/app/stages/extract.py\n+++ b/app/stages/extract.py\n@@ -35,3 +35,3 @@\n     parsed_gross = int(str(gross_raw).strip())\n-    if parsed_gross <= 0:\n+    if parsed_gross < 0:\n         return \"NON_POSITIVE_GROSS\", f\"non-positive gross_cents: {parsed_gross}\", None",
+      "duration_ms": 7339.83,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '23514', 'M': 'new row for relation \"staged_orders\" violates check constraint \"staged_orders_gross_cents_check\"',",
+      "exit_code": 1,
+      "file": "app/stages/extract.py",
+      "module": "extract",
+      "mutant_id": "M03_EXTRACT_ALLOW_ZERO_GROSS",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drop invalid rows instead of persisting them to split_dlq",
+      "diff": "--- a/app/stages/extract.py\n+++ b/app/stages/extract.py\n@@ -141,3 +141,3 @@\n                 )\n-                dlq_batch.append(\n+                if False: dlq_batch.append(\n                     (",
+      "duration_ms": 8660.0,
+      "evidence_line": "/tests/test_outputs.py:77: AssertionError: assert 0 == 15",
+      "exit_code": 1,
+      "file": "app/stages/extract.py",
+      "module": "extract",
+      "mutant_id": "M04_EXTRACT_DROP_DLQ_ROWS",
+      "status": "KILLED"
+    },
+    {
+      "description": "Record zero rows_processed in IN_PROGRESS extract watermark",
+      "diff": "--- a/app/stages/extract.py\n+++ b/app/stages/extract.py\n@@ -213,3 +213,3 @@\n         upsert_watermark(\n-            conn, batch_id, \"extract\", last_id, rows_processed, \"IN_PROGRESS\", ts_now\n+            conn, batch_id, \"extract\", last_id, 0, \"IN_PROGRESS\", ts_now\n         )",
+      "duration_ms": 6374.49,
+      "evidence_line": "/tests/test_outputs.py:120: AssertionError: assert ('IN_PROGRESS' == 'IN_PROGRESS'",
+      "exit_code": 1,
+      "file": "app/stages/extract.py",
+      "module": "extract",
+      "mutant_id": "M05_EXTRACT_ZERO_WATERMARK",
+      "status": "KILLED"
+    },
+    {
+      "description": "Omit largest-remainder leftover cent distribution (causes penny drift)",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -48,3 +48,3 @@\n     remainders.sort(key=lambda item: (-item[0], item[1]))\n-    for idx in range(leftover):\n+    for idx in range(0):\n         _, target_rank = remainders[idx]",
+      "duration_ms": 6505.99,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M06_SPLIT_SKIP_LEFTOVER_PENNIES",
+      "status": "KILLED"
+    },
+    {
+      "description": "Reverse canonical tie-break leg rank priority",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -47,3 +47,3 @@\n     leftover = gross_cents - sum(floors)\n-    remainders.sort(key=lambda item: (-item[0], item[1]))\n+    remainders.sort(key=lambda item: (-item[0], -item[1]))\n     for idx in range(leftover):",
+      "duration_ms": 6938.18,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M07_SPLIT_REVERSE_TIEBREAK",
+      "status": "KILLED"
+    },
+    {
+      "description": "Award leftover cents to smallest remainders instead of largest",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -47,3 +47,3 @@\n     leftover = gross_cents - sum(floors)\n-    remainders.sort(key=lambda item: (-item[0], item[1]))\n+    remainders.sort(key=lambda item: (item[0], item[1]))\n     for idx in range(leftover):",
+      "duration_ms": 13704.53,
+      "evidence_line": "/tests/assertions.py:40: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M08_SPLIT_SMALLEST_REMAINDER",
+      "status": "KILLED"
+    },
+    {
+      "description": "Charge affiliate fee even when order has no affiliate",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -129,3 +129,3 @@\n             plat_bps, aff_bps, res_bps, hold_days = merchant_rates[str(merchant_id)]\n-            eff_aff_bps = aff_bps if bool(has_aff) else 0\n+            eff_aff_bps = aff_bps\n             alloc = compute_four_leg_split(int(gross_cents), plat_bps, eff_aff_bps, res_bps)",
+      "duration_ms": 13178.35,
+      "evidence_line": "/tests/assertions.py:40: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M09_SPLIT_ALWAYS_CHARGE_AFFILIATE",
+      "status": "KILLED"
+    },
+    {
+      "description": "Accept gross_cents == 0 instead of raising ValueError",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -23,3 +23,3 @@\n     \"\"\"Compute exact 4-leg largest-remainder (Hamilton) split using Decimal arithmetic.\"\"\"\n-    if not isinstance(gross_cents, int) or isinstance(gross_cents, bool) or gross_cents <= 0:\n+    if not isinstance(gross_cents, int) or isinstance(gross_cents, bool) or gross_cents < 0:\n         raise ValueError(f\"gross_cents must be a positive int, got {gross_cents!r}\")",
+      "duration_ms": 4071.3,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M10_SPLIT_ALLOW_ZERO_GROSS",
+      "status": "KILLED"
+    },
+    {
+      "description": "Mark new reserve holds DEPLETED instead of UNVESTED",
+      "diff": "--- a/app/stages/splits.py\n+++ b/app/stages/splits.py\n@@ -147,3 +147,3 @@\n             )\n-            hold_status = \"UNVESTED\" if alloc.reserve_hold_cents > 0 else \"DEPLETED\"\n+            hold_status = \"DEPLETED\"\n             hold_rows.append(",
+      "duration_ms": 13744.34,
+      "evidence_line": "/tests/assertions.py:60: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/splits.py",
+      "module": "splits",
+      "mutant_id": "M11_SPLIT_HOLD_PREDEPLETED",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip Tier 1 order reserve hold draw on partial refund",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -55,3 +55,3 @@\n     order_hold = cur.fetchone()\n-    if order_hold is not None and needed > 0:\n+    if False and order_hold is not None and needed > 0:\n         draw = _drain_single_hold(cur, int(order_hold[0]), int(order_hold[1]), needed)",
+      "duration_ms": 14730.68,
+      "evidence_line": "/tests/assertions.py:60: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M12_RES_SKIP_TIER1_ORDER_HOLD",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drain merchant unvested reserves LIFO instead of FIFO",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -65,3 +65,3 @@\n             \"WHERE merchant_id = %s AND status = 'UNVESTED' AND remaining_cents > 0 \"\n-            \"ORDER BY vest_at ASC, hold_id ASC\",\n+            \"ORDER BY vest_at DESC, hold_id DESC\",\n             (merchant_id,),",
+      "duration_ms": 15400.34,
+      "evidence_line": "/tests/assertions.py:78: AssertionError: Tier 2 merchant reserve drain violated FIFO",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M13_RES_FIFO_TO_LIFO",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip Tier 2 merchant unvested reserve pool",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -61,3 +61,3 @@\n     # Tier 2: Merchant's other unvested reserve holds ordered FIFO by vest_at ASC, hold_id ASC.\n-    if needed > 0:\n+    if False and needed > 0:\n         cur.execute(",
+      "duration_ms": 15101.57,
+      "evidence_line": "/tests/assertions.py:60: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M14_RES_SKIP_TIER2_MERCHANT_HOLDS",
+      "status": "KILLED"
+    },
+    {
+      "description": "Allow Tier 3 payout offset to exceed current batch net",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -90,3 +90,3 @@\n         available_net = max(0, batch_net - already_offset)\n-        draw = min(needed, available_net)\n+        draw = needed\n         from_payout_offset += draw",
+      "duration_ms": 15692.47,
+      "evidence_line": "/tests/assertions.py:60: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M15_RES_UNCAPPED_PAYOUT_OFFSET",
+      "status": "KILLED"
+    },
+    {
+      "description": "Drop Tier 4 carry-forward deficit persistence",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -95,3 +95,3 @@\n     # Tier 4: Carry-forward deficit recovered in future batches.\n-    if needed > 0:\n+    if False and needed > 0:\n         carry_deficit = needed",
+      "duration_ms": 14977.08,
+      "evidence_line": "/tests/assertions.py:53: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M16_RES_DROP_CARRY_DEFICIT",
+      "status": "KILLED"
+    },
+    {
+      "description": "Prevent matured reserve holds from vesting",
+      "diff": "--- a/app/stages/reserves.py\n+++ b/app/stages/reserves.py\n@@ -137,3 +137,4 @@\n         \"SELECT hold_id, merchant_id, remaining_cents FROM reserve_holds \"\n-        \"WHERE status = 'UNVESTED' AND remaining_cents > 0 AND vest_at <= %s \"\n+        \"WHERE status = 'UNVESTED' AND remaining_cents > 0 \"\n+        \"AND vest_at < '1970-01-01'::timestamptz AND %s IS NOT NULL \"\n         \"ORDER BY hold_id ASC\",",
+      "duration_ms": 7155.93,
+      "evidence_line": "/usr/local/lib/python3.12/site-packages/pg8000/core.py:835: pg8000.exceptions.DatabaseError: {'S': 'ERROR', 'V': 'ERROR', 'C': '42P18', 'M': 'could not determine data type of parameter $1', 'F': 'postgres.c', 'L': '742', 'R': 'pg_analyze_an",
+      "exit_code": 1,
+      "file": "app/stages/reserves.py",
+      "module": "reserves",
+      "mutant_id": "M17_RES_DISABLE_VESTING",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip carry-forward deficit repayment sweep during payout",
+      "diff": "--- a/app/stages/payouts.py\n+++ b/app/stages/payouts.py\n@@ -96,3 +96,3 @@\n         open_def = int(def_row[0]) if def_row else 0\n-        repaid = min(available, open_def)\n+        repaid = 0\n         if repaid > 0:",
+      "duration_ms": 17400.33,
+      "evidence_line": "/tests/assertions.py:65: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/payouts.py",
+      "module": "payouts",
+      "mutant_id": "M18_PAY_SKIP_DEFICIT_SWEEP",
+      "status": "KILLED"
+    },
+    {
+      "description": "Deduct full open deficit even when exceeding available net",
+      "diff": "--- a/app/stages/payouts.py\n+++ b/app/stages/payouts.py\n@@ -96,3 +96,3 @@\n         open_def = int(def_row[0]) if def_row else 0\n-        repaid = min(available, open_def)\n+        repaid = open_def\n         if repaid > 0:",
+      "duration_ms": 16772.49,
+      "evidence_line": "/tests/assertions.py:63: AssertionError",
+      "exit_code": 1,
+      "file": "app/stages/payouts.py",
+      "module": "payouts",
+      "mutant_id": "M19_PAY_OVERDEDUCT_DEFICIT",
+      "status": "KILLED"
+    },
+    {
+      "description": "Report replayed=False on repeated CLOSED batch runs",
+      "diff": "--- a/app/stages/payouts.py\n+++ b/app/stages/payouts.py\n@@ -192,3 +192,3 @@\n             verify_batch_integrity(conn, batch_id)\n-            return load_closed_summary(conn, batch_id, replayed=True)\n+            return load_closed_summary(conn, batch_id, replayed=False)\n ",
+      "duration_ms": 9433.37,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_http_api_3x_and_16way_idempotent_replay",
+      "exit_code": 1,
+      "file": "app/stages/payouts.py",
+      "module": "payouts",
+      "mutant_id": "M20_PAY_NO_REPLAY_FLAG",
+      "status": "KILLED"
+    },
+    {
+      "description": "Exclude merchant_payouts from sealed batch SHA-256",
+      "diff": "--- a/app/stages/integrity.py\n+++ b/app/stages/integrity.py\n@@ -58,3 +58,3 @@\n             \"clawbacks\": clawbacks,\n-            \"payouts\": payouts,\n+            \"payouts\": [],\n         },",
+      "duration_ms": 8285.75,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection",
+      "exit_code": 1,
+      "file": "app/stages/integrity.py",
+      "module": "integrity",
+      "mutant_id": "M21_INT_OMIT_PAYOUTS_IN_SHA",
+      "status": "KILLED"
+    },
+    {
+      "description": "Skip closed-batch SHA-256 tamper comparison",
+      "diff": "--- a/app/stages/integrity.py\n+++ b/app/stages/integrity.py\n@@ -76,3 +76,3 @@\n     computed = compute_batch_sha256(conn, batch_id)\n-    if stored != computed:\n+    if False and stored != computed:\n         raise BatchIntegrityError(",
+      "duration_ms": 7205.17,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection",
+      "exit_code": 1,
+      "file": "app/stages/integrity.py",
+      "module": "integrity",
+      "mutant_id": "M22_INT_SKIP_SHA_COMPARE",
+      "status": "KILLED"
+    },
+    {
+      "description": "Disable assert_batch_open closed-batch guard",
+      "diff": "--- a/app/stages/integrity.py\n+++ b/app/stages/integrity.py\n@@ -89,3 +89,3 @@\n     cur.close()\n-    if row is not None and str(row[0]) == \"CLOSED\":\n+    if False and row is not None and str(row[0]) == \"CLOSED\":\n         raise ClosedBatchImmutableError(f\"Batch {batch_id} is CLOSED and immutable\")",
+      "duration_ms": 7541.06,
+      "evidence_line": "FAILED ../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection",
+      "exit_code": 1,
+      "file": "app/stages/integrity.py",
+      "module": "integrity",
+      "mutant_id": "M23_INT_DISABLE_CLOSED_GUARD",
+      "status": "KILLED"
+    },
+    {
+      "description": "Inject prohibited float literal into refactored API module",
+      "diff": "--- a/app/api.py\n+++ b/app/api.py\n@@ -20,2 +20,3 @@\n def health() -> dict[str, str]:\n+    _ = 0.01\n     return {\"status\": \"ok\"}",
+      "duration_ms": 3151.11,
+      "evidence_line": "FAILED ../tests/test_anti_cheat.py::test_anti_cheat_no_float_wall_clock_or_legacy_import",
+      "exit_code": 1,
+      "file": "app/api.py",
+      "module": "api",
+      "mutant_id": "M24_API_FLOAT_LITERAL_INJECTION",
+      "status": "KILLED"
+    }
+  ],
+  "schema_version": "1.0",
+  "status": "PASS",
+  "summary": {
+    "budget_seconds": 120.0,
+    "elapsed_seconds": 93.77,
+    "kill_rate": 1.0,
+    "killed": 24,
+    "min_kill_rate": 0.9,
+    "survived": 0,
+    "total_mutants": 24
+  },
+  "task_id": "pay_escrow_split_pipe_17348"
+}

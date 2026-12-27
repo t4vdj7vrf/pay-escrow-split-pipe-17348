@@ -1,0 +1,15 @@
+ Container ch17348-db-1 Running 
+ Container ch17348-db-1 Waiting 
+ Container ch17348-db-1 Healthy 
+ Container ch17348-grader-run-723f1f46690f Creating 
+ Container ch17348-grader-run-723f1f46690f Created 
+[NEGATIVE_CONTROL] float_math: CAUGHT (FAILS AS EXPECTED) (rc=1)
+  desc: Replace exact largest-remainder allocation with floating-point rounding
+  evidence: FAILED ../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders
+[NEGATIVE_CONTROL] drop_dlq: CAUGHT (FAILS AS EXPECTED) (rc=1)
+  desc: Silently drop malformed rows instead of quarantining them into split_dlq
+  evidence: /tests/test_outputs.py:77: AssertionError: assert 0 == 15
+[NEGATIVE_CONTROL] mutate_batch: CAUGHT (FAILS AS EXPECTED) (rc=1)
+  desc: Disable closed-batch immutability guard so CLOSED batches accept mutations
+  evidence: FAILED ../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection
+NEGATIVE_CONTROLS_SUMMARY: PASS (3/3 caught)

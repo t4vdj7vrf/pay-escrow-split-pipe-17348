@@ -1,0 +1,51 @@
+{
+  "schema_version": "1.0",
+  "task_id": "pay_escrow_split_pipe_17348",
+  "description": "Four-milestone DAG for refactoring the legacy marketplace escrow batch into a crash-resumable, penny-exact split-commission, reserve-first clawback, and DLQ-conserving Postgres pipeline.",
+  "milestones": [
+    {
+      "id": "m1",
+      "title": "Legacy Escrow Baseline, Schema & Deterministic Seed=417348",
+      "depends_on": [],
+      "checkpoint_dir": "checkpoints/m1",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Seed=417348 deterministically generates 45 sub-merchants, 3,600 valid + 60 malformed events, and 280 refunds",
+        "legacy_escrow.py measurably reproduces penny drift, dropped DLQ rows, duplicate payouts, and negative payouts"
+      ]
+    },
+    {
+      "id": "m2",
+      "title": "Resumable Batch Watermarks & Schema-Drift DLQ Extraction",
+      "depends_on": ["m1"],
+      "checkpoint_dir": "checkpoints/m2",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Stage 1 extract enforces input_rows == valid_rows + dlq_rows across all 4 windows (3660 == 3600 + 60)",
+        "Mid-stage crash persists batch_watermarks in Postgres and resumes with 0 lost or duplicated rows"
+      ]
+    },
+    {
+      "id": "m3",
+      "title": "Penny-Exact Largest-Remainder 4-Leg Splits & ON CONFLICT Idempotency",
+      "depends_on": ["m1", "m2"],
+      "checkpoint_dir": "checkpoints/m3",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "Across all 3,600 orders, platform_fee + submerchant_net + affiliate_fee + reserve_hold == gross_cents (0 cent drift)",
+        "reserve_holds and split_ledger enforce ON CONFLICT (event_id, window_id) idempotency and chunk crash recovery"
+      ]
+    },
+    {
+      "id": "m4",
+      "title": "Reserve-First Clawbacks, Immutable Closed-Batch SHA-256 & 16-Way API Replay",
+      "depends_on": ["m2", "m3"],
+      "checkpoint_dir": "checkpoints/m4",
+      "checkpoint_script": "verify.sh",
+      "invariants": [
+        "280 partial refunds draw order/merchant unvested reserves FIFO before payout offset and carry-forward deficit with 0 negative payouts",
+        "Closed batches enforce immutable SHA-256 digests and 3x/16-way concurrent POST /api/v1/batches/{id}/run idempotency"
+      ]
+    }
+  ]
+}

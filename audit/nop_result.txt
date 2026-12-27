@@ -1,0 +1,215 @@
+ Container ch17348-db-1 Running 
+ Container ch17348-db-1 Waiting 
+ Container ch17348-db-1 Healthy 
+ Container ch17348-grader-run-f7c8df646d39 Creating 
+ Container ch17348-grader-run-f7c8df646d39 Created 
+..FFFFFFF                                                                [100%]
+=================================== FAILURES ===================================
+_______________ test_m2_extract_dlq_conservation_and_watermarks ________________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3623192ae0>
+clock = <app.clock.VirtualClock object at 0x7f3623192cf0>
+
+    def test_m2_extract_dlq_conservation_and_watermarks(seeded_db: Any, clock: VirtualClock) -> None:
+        """M2: extract enforces input_rows == valid_rows + dlq_rows across all 4 batches."""
+        totals = {"in": 0, "valid": 0, "dlq": 0}
+        for bid in ALL_BATCHES:
+>           st = run_extract_stage(seeded_db, bid, clock, chunk_size=150)
+
+/tests/test_outputs.py:74: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7f3623192ae0>
+batch_id = 'BATCH-W01'
+clock = <app.clock.VirtualClock object at 0x7f3623192cf0>, chunk_size = 150
+fail_after_chunks = None
+
+    def run_extract_stage(
+        conn: Any,
+        batch_id: str,
+        clock: VirtualClock,
+        chunk_size: int = 150,
+        fail_after_chunks: int | None = None,
+    ) -> ExtractStats:
+        """Validate raw_escrow_events into staged_orders and split_dlq with batch_watermarks."""
+>       raise NotImplementedError("M2 extract stage not implemented in legacy baseline")
+E       NotImplementedError: M2 extract stage not implemented in legacy baseline
+
+environment/app/stages/extract.py:20: NotImplementedError
+___________________ test_m2_extract_midstage_crash_recovery ____________________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622eda060>
+clock = <app.clock.VirtualClock object at 0x7f3622edae40>
+
+    def test_m2_extract_midstage_crash_recovery(seeded_db: Any, clock: VirtualClock) -> None:
+        """M2: mid-stage extract interruption persists watermark and resumes with 0 lost rows."""
+        with pytest.raises(StageInterruptedError):
+>           run_extract_stage(seeded_db, "BATCH-W01", clock, chunk_size=120, fail_after_chunks=2)
+
+/tests/test_outputs.py:111: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7f3622eda060>
+batch_id = 'BATCH-W01'
+clock = <app.clock.VirtualClock object at 0x7f3622edae40>, chunk_size = 120
+fail_after_chunks = 2
+
+    def run_extract_stage(
+        conn: Any,
+        batch_id: str,
+        clock: VirtualClock,
+        chunk_size: int = 150,
+        fail_after_chunks: int | None = None,
+    ) -> ExtractStats:
+        """Validate raw_escrow_events into staged_orders and split_dlq with batch_watermarks."""
+>       raise NotImplementedError("M2 extract stage not implemented in legacy baseline")
+E       NotImplementedError: M2 extract stage not implemented in legacy baseline
+
+environment/app/stages/extract.py:20: NotImplementedError
+_______________ test_m3_penny_exact_four_leg_splits_3600_orders ________________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622daae40>
+clock = <app.clock.VirtualClock object at 0x7f3622edb110>
+
+    def test_m3_penny_exact_four_leg_splits_3600_orders(seeded_db: Any, clock: VirtualClock) -> None:
+        """M3: largest-remainder 4-leg math has 0 cent drift across 3,600 orders & crash-recovers."""
+>       a1 = compute_four_leg_split(1, 2500, 2500, 2500)
+
+/tests/test_outputs.py:128: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gross_cents = 1, platform_bps = 2500, affiliate_bps = 2500, reserve_bps = 2500
+
+    def compute_four_leg_split(
+        gross_cents: int,
+        platform_bps: int,
+        affiliate_bps: int,
+        reserve_bps: int,
+    ) -> SplitAllocation:
+        """Compute exact 4-leg largest-remainder split in integer cents."""
+>       raise NotImplementedError("M3 splits stage not implemented in legacy baseline")
+E       NotImplementedError: M3 splits stage not implemented in legacy baseline
+
+environment/app/stages/splits.py:19: NotImplementedError
+________ test_m4_reserve_first_clawbacks_conservation_and_immutability _________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622ed96a0>
+clock = <app.clock.VirtualClock object at 0x7f3622ed9df0>
+
+    def test_m4_reserve_first_clawbacks_conservation_and_immutability(
+        seeded_db: Any, clock: VirtualClock
+    ) -> None:
+        """M4: 280 clawbacks yield 0 negative payouts, exact conservation, and immutable SHA-256."""
+        sealed_hashes: dict[str, str] = {}
+        for bid in ALL_BATCHES:
+>           summary = run_pipeline_batch(seeded_db, bid, clock)
+
+/tests/test_outputs.py:165: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7f3622ed96a0>
+batch_id = 'BATCH-W01'
+clock = <app.clock.VirtualClock object at 0x7f3622ed9df0>, chunk_size = 150
+fail_stage = None, fail_after_chunks = None
+
+    def run_pipeline_batch(
+        conn: Any,
+        batch_id: str,
+        clock: VirtualClock | None = None,
+        chunk_size: int = 150,
+        fail_stage: str | None = None,
+        fail_after_chunks: int | None = None,
+    ) -> BatchSummary:
+        """Execute extract -> splits -> reserves -> payouts under Postgres advisory lock."""
+>       raise NotImplementedError("M4 pipeline orchestrator not implemented in legacy baseline")
+E       NotImplementedError: M4 pipeline orchestrator not implemented in legacy baseline
+
+environment/app/stages/payouts.py:41: NotImplementedError
+_______________ test_m4_reserves_crash_recovery_identical_sha256 _______________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622eda810>
+clock = <app.clock.VirtualClock object at 0x7f3622edb050>
+
+    def test_m4_reserves_crash_recovery_identical_sha256(seeded_db: Any, clock: VirtualClock) -> None:
+        """M4: mid-stage crash during reserves resumes to bit-for-bit identical closed batch SHA-256."""
+>       run_pipeline_batch(seeded_db, "BATCH-W01", clock)
+
+/tests/test_outputs.py:180: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7f3622eda810>
+batch_id = 'BATCH-W01'
+clock = <app.clock.VirtualClock object at 0x7f3622edb050>, chunk_size = 150
+fail_stage = None, fail_after_chunks = None
+
+    def run_pipeline_batch(
+        conn: Any,
+        batch_id: str,
+        clock: VirtualClock | None = None,
+        chunk_size: int = 150,
+        fail_stage: str | None = None,
+        fail_after_chunks: int | None = None,
+    ) -> BatchSummary:
+        """Execute extract -> splits -> reserves -> payouts under Postgres advisory lock."""
+>       raise NotImplementedError("M4 pipeline orchestrator not implemented in legacy baseline")
+E       NotImplementedError: M4 pipeline orchestrator not implemented in legacy baseline
+
+environment/app/stages/payouts.py:41: NotImplementedError
+____________ test_m4_closed_batch_immutability_and_tamper_detection ____________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622edbbc0>
+clock = <app.clock.VirtualClock object at 0x7f3622ed9e80>
+
+    def test_m4_closed_batch_immutability_and_tamper_detection(
+        seeded_db: Any, clock: VirtualClock
+    ) -> None:
+        """M4: closed batch rejects adjustment mutations and detects direct DB tampering."""
+>       run_pipeline_batch(seeded_db, "BATCH-W01", clock)
+
+/tests/test_outputs.py:198: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+conn = <pg8000.dbapi.Connection object at 0x7f3622edbbc0>
+batch_id = 'BATCH-W01'
+clock = <app.clock.VirtualClock object at 0x7f3622ed9e80>, chunk_size = 150
+fail_stage = None, fail_after_chunks = None
+
+    def run_pipeline_batch(
+        conn: Any,
+        batch_id: str,
+        clock: VirtualClock | None = None,
+        chunk_size: int = 150,
+        fail_stage: str | None = None,
+        fail_after_chunks: int | None = None,
+    ) -> BatchSummary:
+        """Execute extract -> splits -> reserves -> payouts under Postgres advisory lock."""
+>       raise NotImplementedError("M4 pipeline orchestrator not implemented in legacy baseline")
+E       NotImplementedError: M4 pipeline orchestrator not implemented in legacy baseline
+
+environment/app/stages/payouts.py:41: NotImplementedError
+_______________ test_m4_http_api_3x_and_16way_idempotent_replay ________________
+
+seeded_db = <pg8000.dbapi.Connection object at 0x7f3622dabf50>
+
+    def test_m4_http_api_3x_and_16way_idempotent_replay(seeded_db: Any) -> None:
+        """M4: 3x sequential and 16-way concurrent POST /batches/{id}/run yield identical ledgers."""
+        with live_api_server(fastapi_app) as port:
+            st_nf, _ = http_json(port, "POST", "/api/v1/batches/BATCH-UNKNOWN/run")
+            assert st_nf == 404
+    
+            seq_results = [http_json(port, "POST", "/api/v1/batches/BATCH-W01/run") for _ in range(3)]
+            assert all(st == 200 for st, _ in seq_results)
+            assert seq_results[0][1]["replayed"] is False
+>           assert seq_results[1][1]["replayed"] is True and seq_results[2][1]["replayed"] is True
+E           assert (False is True)
+
+/tests/test_outputs.py:227: AssertionError
+=========================== short test summary info ============================
+FAILED ../tests/test_outputs.py::test_m2_extract_dlq_conservation_and_watermarks
+FAILED ../tests/test_outputs.py::test_m2_extract_midstage_crash_recovery - No...
+FAILED ../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders
+FAILED ../tests/test_outputs.py::test_m4_reserve_first_clawbacks_conservation_and_immutability
+FAILED ../tests/test_outputs.py::test_m4_reserves_crash_recovery_identical_sha256
+FAILED ../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection
+FAILED ../tests/test_outputs.py::test_m4_http_api_3x_and_16way_idempotent_replay
+7 failed, 2 passed in 8.18s

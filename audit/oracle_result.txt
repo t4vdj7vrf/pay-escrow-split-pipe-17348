@@ -1,0 +1,34 @@
+ Container ch17348-db-1 Running 
+ Container ch17348-db-1 Waiting 
+ Container ch17348-db-1 Healthy 
+ Container ch17348-grader-run-29a6332f5258 Creating 
+ Container ch17348-grader-run-29a6332f5258 Created 
+All checks passed!
+patching file environment/app/api.py
+patching file environment/app/stages/extract.py
+patching file environment/app/stages/__init__.py
+patching file environment/app/stages/integrity.py
+patching file environment/app/stages/payouts.py
+patching file environment/app/stages/reserves.py
+patching file environment/app/stages/splits.py
+Applied reference.patch cleanly to /tmp/oracle_eval
+Solution syntax check: OK
+All checks passed!
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.3.4, pluggy-1.7.0 -- /usr/local/bin/python3.12
+cachedir: /tmp/pytest_cache
+rootdir: /tests
+plugins: anyio-4.16.0
+collecting ... collected 9 items
+
+../tests/test_outputs.py::test_m1_seed_determinism_and_counts PASSED     [ 11%]
+../tests/test_outputs.py::test_m1_legacy_reproduces_clearing_defects PASSED [ 22%]
+../tests/test_outputs.py::test_m2_extract_dlq_conservation_and_watermarks PASSED [ 33%]
+../tests/test_outputs.py::test_m2_extract_midstage_crash_recovery PASSED [ 44%]
+../tests/test_outputs.py::test_m3_penny_exact_four_leg_splits_3600_orders PASSED [ 55%]
+../tests/test_outputs.py::test_m4_reserve_first_clawbacks_conservation_and_immutability PASSED [ 66%]
+../tests/test_outputs.py::test_m4_reserves_crash_recovery_identical_sha256 PASSED [ 77%]
+../tests/test_outputs.py::test_m4_closed_batch_immutability_and_tamper_detection PASSED [ 88%]
+../tests/test_outputs.py::test_m4_http_api_3x_and_16way_idempotent_replay PASSED [100%]
+
+============================== 9 passed in 31.39s ==============================

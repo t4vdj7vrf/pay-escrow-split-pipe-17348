@@ -1,0 +1,13 @@
+{
+  "build1_sha256": "9edeb0245baf0b43449f7416849d10d40abdda5b6e1368e0b1d5448b132abe95",
+  "identical_across_builds": true,
+  "merchants": 45,
+  "raw_events": 3660,
+  "refunds": 280,
+  "run1_sha256": "9edeb0245baf0b43449f7416849d10d40abdda5b6e1368e0b1d5448b132abe95",
+  "run2_sha256": "9edeb0245baf0b43449f7416849d10d40abdda5b6e1368e0b1d5448b132abe95",
+  "schema_version": "1.0",
+  "seed": 417348,
+  "status": "PASS",
+  "task_id": "pay_escrow_split_pipe_17348"
+}
